@@ -25,7 +25,7 @@ import requests
 # app/certs/ para no depender de que IDEAM arregle su servidor.
 _CERT_INTERMEDIO_FEWS = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "app", "certs", "fews_ideam_intermedio_sectigo.pem",
+    "app", "certs", "fews_ideam_intermedio_sectigo.crt",
 )
 
 
