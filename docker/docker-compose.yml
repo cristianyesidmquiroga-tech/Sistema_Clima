@@ -59,19 +59,19 @@ services:
       STATION_PASSKEY: ${STATION_PASSKEY:?}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
       MODO_MANTENIMIENTO: ${MODO_MANTENIMIENTO:-false}
-      ADMIN_PASSKEY: ${ADMIN_PASSKEY:-}
-      WU_API_KEY: ${WU_API_KEY:-}
+      ADMIN_PASSKEY: ${ADMIN_PASSKEY:-}  # seguridad-ok: opcional; vacía, clave_valida niega la entrada al panel
+      WU_API_KEY: ${WU_API_KEY:-}  # seguridad-ok: opcional; vacía, no se consulta Weather Underground
       LIMITE_HORA_COLOMBIA: ${LIMITE_HORA_COLOMBIA:-1000 per hour}
       LIMITE_HORA_EXTRANJERO: ${LIMITE_HORA_EXTRANJERO:-50 per hour}
       SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}
-      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_PASS: ${SMTP_PASS:-}  # seguridad-ok: opcional; vacía, no se mandan correos
       EMAIL_TO: ${EMAIL_TO:-}
       EMAIL_FROM: ${EMAIL_FROM:-}
-      CLOUDFLARE_ANALYTICS_TOKEN: ${CLOUDFLARE_ANALYTICS_TOKEN:-}
+      CLOUDFLARE_ANALYTICS_TOKEN: ${CLOUDFLARE_ANALYTICS_TOKEN:-}  # seguridad-ok: token público del beacon; vacío, no se carga la analítica
       PILOTO_INGESTA_URL: ${PILOTO_INGESTA_URL:-}
-      PILOTO_PASSKEY: ${PILOTO_PASSKEY:-}
+      PILOTO_PASSKEY: ${PILOTO_PASSKEY:-}  # seguridad-ok: opcional; vacía, no se reenvían lecturas al piloto
     expose:
       - "8080"
     healthcheck:
@@ -98,7 +98,7 @@ services:
     command: ["python", "scripts/wu_poller.py"]
     environment:
       WU_STATION_ID: ${WU_STATION_ID:-}
-      WU_API_KEY: ${WU_API_KEY:-}
+      WU_API_KEY: ${WU_API_KEY:-}  # seguridad-ok: opcional; vacía, no se consulta Weather Underground
       WU_POLL_INTERVAL: ${WU_POLL_INTERVAL:-120}
       REDIS_URL: redis://redis:6379/0
       WU_TARGET_URL: http://app:8080/data/report/
@@ -106,7 +106,7 @@ services:
       SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}
-      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_PASS: ${SMTP_PASS:-}  # seguridad-ok: opcional; vacía, no se mandan correos
       EMAIL_TO: ${EMAIL_TO:-}
       EMAIL_FROM: ${EMAIL_FROM:-}
     depends_on:
@@ -134,7 +134,7 @@ services:
       DB_HOST: db
       DB_PORT: 5432
       DB_NAME: ${DB_NAME:-clima_db}
-      WU_API_KEY: ${WU_API_KEY:-}
+      WU_API_KEY: ${WU_API_KEY:-}  # seguridad-ok: opcional; vacía, no se consulta Weather Underground
       HISTORIAL_POLL_INTERVAL: ${HISTORIAL_POLL_INTERVAL:-3600}
       REDIS_URL: redis://redis:6379/0
     depends_on:
@@ -248,7 +248,7 @@ services:
       DB_PORT: 5432
       DB_NAME: ${DB_NAME:-clima_db}
       SELLADOR_URL: ${SELLADOR_URL:-}
-      SELLADOR_SECRETO: ${SELLADOR_SECRETO:-}
+      SELLADOR_SECRETO: ${SELLADOR_SECRETO:-}  # seguridad-ok: opcional; vacío, el sellador queda quieto sin sellar
       SELLO_SAL: ${SELLO_SAL:-}
     depends_on:
       db:
@@ -274,7 +274,7 @@ services:
       SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}
-      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_PASS: ${SMTP_PASS:-}  # seguridad-ok: opcional; vacía, no se mandan correos
       EMAIL_TO: ${EMAIL_TO:-}
       EMAIL_FROM: ${EMAIL_FROM:-}
       REPORT_FREQUENCY: ${REPORT_FREQUENCY:-weekly}
