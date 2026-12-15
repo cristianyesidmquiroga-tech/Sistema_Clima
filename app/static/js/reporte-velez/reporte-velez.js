@@ -31,6 +31,7 @@ function renderAlertas(alertas) {
     cont.innerHTML = '<p class="grv-vacio">Sin alertas disponibles esta semana.</p>';
     return;
   }
+  // seguridad-ok: nombre y nivel pasan por esc(); la clase sale de nivelFewsClase
   cont.innerHTML = alertas.map(a => `
     <div class="grv-alerta-card ${nivelFewsClase(a.nivel)}">
       <h3>${esc(a.nombre)}</h3>
@@ -62,6 +63,7 @@ function renderMunicipios(municipios) {
     cont.innerHTML = '<p class="grv-vacio">Sin datos disponibles esta semana.</p>';
     return;
   }
+  // seguridad-ok: municipio y métricas pasan por esc(); etiquetas fijas
   cont.innerHTML = municipios.map(m => `
     <div class="grv-municipio-card">
       <h3>${esc(m.municipio)}</h3>
@@ -77,6 +79,7 @@ function renderAnalisis(texto) {
     cont.innerHTML = '<p class="grv-vacio">Aún no hay suficiente historial para comparar semanas.</p>';
     return;
   }
+  // seguridad-ok: cada texto pasa por esc() antes de pintarse
   cont.innerHTML = texto.map(t => `<p>${esc(t)}</p>`).join('');
 }
 
