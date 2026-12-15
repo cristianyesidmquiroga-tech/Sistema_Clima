@@ -56,3 +56,8 @@ def test_los_secretos_son_obligatorios_y_no_caen_en_vacio():
     for secreto in ('DB_USER', 'DB_PASS', 'STATION_PASSKEY'):
         assert f'${{{secreto}}}' not in texto and f'${{{secreto}:-}}' not in texto, secreto
         assert f'${{{secreto}:?}}' in texto, secreto
+
+
+def test_la_imagen_base_va_fijada_por_version_y_digest():
+    primera = (RAIZ / 'docker' / 'Dockerfile').read_text(encoding='utf-8').splitlines()[0]
+    assert re.fullmatch(r'FROM python:3\.12\.\d+-slim@sha256:[0-9a-f]{64}', primera)
