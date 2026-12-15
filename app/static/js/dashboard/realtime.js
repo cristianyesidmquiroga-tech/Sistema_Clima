@@ -191,6 +191,7 @@ function updateAlerts(data) {
     return alertas;
   }
   banner.style.display = 'flex';
+  // seguridad-ok: clase fija y texto armado solo con números (toFixed y Math.round)
   banner.innerHTML = alertas.map(a =>
     `<div class="gw-alert ${a.clase}">${a.texto}</div>`
   ).join('');
