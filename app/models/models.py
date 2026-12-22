@@ -606,16 +606,6 @@ def guardar_historial_estacion(station_id, obs):
     return True
 
 
-# ─── HISTORIAL DE ESTACIONES EXTERNAS: CONSULTA ─────────────────
-def obtener_historial_estacion(station_id, dias=1):
-    limite = datetime.utcnow() - timedelta(days=dias)
-    filas = HistorialEstacion.query.filter(
-        HistorialEstacion.station_id == station_id,
-        HistorialEstacion.timestamp >= limite
-    ).order_by(HistorialEstacion.timestamp.asc()).all()
-    return [f.to_dict() for f in filas]
-
-
 # ─── NOTICIAS: ESCRITURA ─────────────────────────────────────────
 def crear_noticia(tipo, titulo, texto, imagen_url=None):
     noticia = Noticia(tipo=tipo, titulo=titulo, texto=texto, imagen_url=imagen_url)

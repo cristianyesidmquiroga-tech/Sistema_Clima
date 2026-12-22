@@ -283,6 +283,9 @@ function renderStationCharts(data) {
     return t.getHours().toString().padStart(2, '0') + ':00';
   });
 
+  // Una linea de un solo punto no dibuja nada si el punto no se ve.
+  const pointRadius = data.length === 1 ? 4 : 0;
+
   const baseOpts = {
     responsive: true, maintainAspectRatio: false,
     plugins: { legend: { labels: { color: textColor, font: { size: 10 }, boxWidth: 10 } } },
@@ -295,8 +298,8 @@ function renderStationCharts(data) {
   stationCharts.temp = new Chart(document.getElementById('gwStChartTemp').getContext('2d'), {
     type: 'line',
     data: { labels, datasets: [
-      { label: `Temp ${tempLabel()}`, data: data.map(d => tempNumero(d.temp_avg)), borderColor: '#fbbc04', backgroundColor: 'rgba(251,188,4,0.08)', fill: true, tension: 0.4, pointRadius: 0, borderWidth: 2 },
-      { label: `Punto de Rocío ${tempLabel()}`, data: data.map(d => tempNumero(d.dewpt_avg)), borderColor: '#66bb6a', backgroundColor: 'transparent', tension: 0.4, pointRadius: 0, borderWidth: 2 },
+      { label: `Temp ${tempLabel()}`, data: data.map(d => tempNumero(d.temp_avg)), borderColor: '#fbbc04', backgroundColor: 'rgba(251,188,4,0.08)', fill: true, tension: 0.4, pointRadius, borderWidth: 2 },
+      { label: `Punto de Rocío ${tempLabel()}`, data: data.map(d => tempNumero(d.dewpt_avg)), borderColor: '#66bb6a', backgroundColor: 'transparent', tension: 0.4, pointRadius, borderWidth: 2 },
     ]},
     options: baseOpts,
   });
@@ -304,8 +307,8 @@ function renderStationCharts(data) {
   stationCharts.wind = new Chart(document.getElementById('gwStChartWind').getContext('2d'), {
     type: 'line',
     data: { labels, datasets: [
-      { label: 'Viento km/h', data: data.map(d => d.viento_avg), borderColor: '#4fc3f7', backgroundColor: 'transparent', tension: 0.4, pointRadius: 0, borderWidth: 2 },
-      { label: 'Ráfaga km/h', data: data.map(d => d.rafaga_max), borderColor: '#ffa726', backgroundColor: 'transparent', tension: 0.4, pointRadius: 0, borderWidth: 1.5, borderDash: [4, 3] },
+      { label: 'Viento km/h', data: data.map(d => d.viento_avg), borderColor: '#4fc3f7', backgroundColor: 'transparent', tension: 0.4, pointRadius, borderWidth: 2 },
+      { label: 'Ráfaga km/h', data: data.map(d => d.rafaga_max), borderColor: '#ffa726', backgroundColor: 'transparent', tension: 0.4, pointRadius, borderWidth: 1.5, borderDash: [4, 3] },
     ]},
     options: baseOpts,
   });
@@ -321,7 +324,7 @@ function renderStationCharts(data) {
   stationCharts.pressure = new Chart(document.getElementById('gwStChartPressure').getContext('2d'), {
     type: 'line',
     data: { labels, datasets: [
-      { label: 'Presión hPa (máx)', data: data.map(d => d.presion_max), borderColor: '#5c6bc0', backgroundColor: 'transparent', tension: 0.3, pointRadius: 0, borderWidth: 2 },
+      { label: 'Presión hPa (máx)', data: data.map(d => d.presion_max), borderColor: '#5c6bc0', backgroundColor: 'transparent', tension: 0.3, pointRadius, borderWidth: 2 },
     ]},
     options: baseOpts,
   });
@@ -329,8 +332,8 @@ function renderStationCharts(data) {
   stationCharts.solar = new Chart(document.getElementById('gwStChartSolar').getContext('2d'), {
     type: 'line',
     data: { labels, datasets: [
-      { label: 'Radiación Solar W/m²', data: data.map(d => d.radiacion_solar_max), borderColor: '#ff8a65', backgroundColor: 'transparent', tension: 0.3, pointRadius: 0, borderWidth: 2, yAxisID: 'y' },
-      { label: 'UV', data: data.map(d => d.uv_max), borderColor: '#ce93d8', backgroundColor: 'transparent', tension: 0.3, pointRadius: 0, borderWidth: 2, yAxisID: 'y1' },
+      { label: 'Radiación Solar W/m²', data: data.map(d => d.radiacion_solar_max), borderColor: '#ff8a65', backgroundColor: 'transparent', tension: 0.3, pointRadius, borderWidth: 2, yAxisID: 'y' },
+      { label: 'UV', data: data.map(d => d.uv_max), borderColor: '#ce93d8', backgroundColor: 'transparent', tension: 0.3, pointRadius, borderWidth: 2, yAxisID: 'y1' },
     ]},
     options: { ...baseOpts, scales: { ...baseOpts.scales,
       y1: { position: 'right', ticks: { color: textColor, font: { size: 9 } }, grid: { display: false } } } },

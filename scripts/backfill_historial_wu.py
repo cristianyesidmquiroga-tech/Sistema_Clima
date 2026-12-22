@@ -45,9 +45,10 @@ def dia_ya_guardado(station_id, fecha):
 
 
 def traer_dia(station_id, fecha):
+    """Horas guardadas, o None si WU no alcanzo a responder (cuota, red o error)."""
     fecha_str = fecha.strftime("%Y%m%d")
     if not tomar("historial"):
-        return 0
+        return None
     try:
         r = requests.get(
             WU_HISTORY_URL,
@@ -57,13 +58,13 @@ def traer_dia(station_id, fecha):
         )
     except Exception as e:
         print(f"[{station_id} {fecha_str}] Error de red: {e}")
-        return 0
+        return None
 
     if r.status_code == 204:
         return 0
     if r.status_code != 200:
         print(f"[{station_id} {fecha_str}] HTTP {r.status_code}: {r.text[:150]}")
-        return 0
+        return None
 
     observaciones = (r.json() or {}).get("observations") or []
     guardadas = 0

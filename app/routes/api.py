@@ -14,9 +14,10 @@ from app.models.models import (
     obtener_historial, obtener_stats_dia, obtener_stats_agrupadas,
     obtener_analisis_historico, obtener_datos_por_fecha, obtener_lecturas_rango,
     obtener_rafaga_maxima_reciente, obtener_velocidad_viento_promedio_reciente,
-    obtener_historial_estacion, obtener_resumen_semana,
+    obtener_resumen_semana,
     obtener_noticias_hoy, crear_noticia, base_responde
 )
+from app.models.horas_estacion import obtener_horas_estacion
 from app.models.reporte_velez import obtener_ultimo_reporte_publicado
 from app.models.resumen_estacion import obtener_resumen_semanal
 from datetime import datetime
@@ -355,8 +356,7 @@ def api_estacion_historial(station_id):
     # queda guardado en la base de datos para uso interno/privado.
     dias = request.args.get('dias', 7, type=int)
     dias = max(1, min(dias, 7))
-    datos = obtener_historial_estacion(station_id, dias)
-    return jsonify(datos)
+    return jsonify([h.to_dict() for h in obtener_horas_estacion(station_id, dias)])
 
 
 @bp.route('/api/estacion/<station_id>/semana')

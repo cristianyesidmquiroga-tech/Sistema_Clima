@@ -1,6 +1,6 @@
-from datetime import datetime, timedelta
+from datetime import timedelta
 
-from app.models.models import HistorialEstacion
+from app.models.horas_estacion import obtener_horas_estacion
 
 COLOMBIA = timedelta(hours=-5)
 
@@ -81,9 +81,4 @@ def resumen_semanal(filas):
 
 
 def obtener_resumen_semanal(station_id, dias=7):
-    limite = datetime.utcnow() - timedelta(days=dias)
-    filas = HistorialEstacion.query.filter(
-        HistorialEstacion.station_id == station_id,
-        HistorialEstacion.timestamp >= limite,
-    ).all()
-    return resumen_semanal(filas)
+    return resumen_semanal(obtener_horas_estacion(station_id, dias))
