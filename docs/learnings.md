@@ -42,4 +42,4 @@ FROM (SELECT lluvia_mm, lag(lluvia_mm) OVER (PARTITION BY station_id, date_trunc
 ```
 
 ### Mapa de lluvias
-El mapa usa Leaflet guardado en el repo. ArcGIS se bajaba de su CDN y demoraba el mapa en el celular. Las seis estaciones gastan seis consultas de la cuota `mapa` cada 30 minutos: se piden todas o ninguna, y si WU falla se muestra el último mapa bueno de hasta una hora.
+El mapa usa Leaflet guardado en el repo. ArcGIS se bajaba de su CDN y demoraba el mapa en el celular. Las seis estaciones gastan seis consultas de la cuota `mapa` cada 30 minutos: se piden juntas o ninguna; la que WU no responde conserva su último dato de hasta una hora y se vuelve a pedir a los 10 minutos.
