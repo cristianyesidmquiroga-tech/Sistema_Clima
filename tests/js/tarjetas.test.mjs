@@ -84,3 +84,14 @@ test('con la estacion callada las horas sin dato no giran como flechas', () => {
   assert.equal(flechas[6].style.transform, 'rotate(140deg)');
   assert.equal(flechas[7].style.transform, 'rotate(90deg)');
 });
+
+test('una hora sin lecturas estima la temperatura pero no inventa lluvia ni sol', () => {
+  const { ctx } = preparar({ historial: [] });
+  const horas = ctx.alinearPorHora([
+    { ...LECTURA, timestamp: new Date(Date.now() - 4 * 3600000).toISOString(), lluvia_hora: 12, radiacion_solar: 0 },
+  ]);
+  const estimadas = horas.filter(h => h?.estimado);
+  assert.ok(estimadas.length >= 3);
+  assert.ok(estimadas.every(h => h.temp_exterior === 21 && h.lluvia_hora == null && h.radiacion_solar == null));
+  assert.equal(ctx.getCondition(estimadas[0], new Date(2026, 10, 25, 15)).text, 'Sin dato');
+});

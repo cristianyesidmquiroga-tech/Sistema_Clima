@@ -61,7 +61,7 @@ function alinearPorHora(raw) {
     if (result[i]) {
       ultimo = result[i];
     } else if (ultimo) {
-      result[i] = { ...ultimo, estimado: true };
+      result[i] = { ...ultimo, lluvia_hora: null, radiacion_solar: null, estimado: true };
     }
   }
   return result;
