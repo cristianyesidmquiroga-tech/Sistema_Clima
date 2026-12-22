@@ -1,25 +1,29 @@
 import os
 import io
+import time
+from concurrent.futures import ThreadPoolExecutor
 import uuid
 import requests
 from werkzeug.utils import secure_filename
 from flask import Blueprint, request, jsonify, render_template, send_file
 from openpyxl import Workbook
+from redis.exceptions import RedisError
 from app import limiter, cache
-from app.cuota_wu import tomar
+from app.cuota_wu import sin_llave, tomar
 from app.reenvio import reenviar_al_piloto
 from app.security import clave_valida
 from app.models.models import (
-    guardar_lectura, obtener_ultima_lectura,
+    PERIODOS_ANALISIS, Lectura, db, guardar_lectura, obtener_ultima_lectura,
     obtener_historial, obtener_stats_dia, obtener_stats_agrupadas,
-    obtener_analisis_historico, obtener_datos_por_fecha, obtener_lecturas_rango,
-    obtener_rafaga_maxima_reciente, obtener_velocidad_viento_promedio_reciente,
-    obtener_historial_estacion, obtener_resumen_semana,
+    obtener_analisis_historico, obtener_datos_por_fecha,
+    inicio_hoy_colombia_utc, obtener_rafaga_maxima_reciente, obtener_velocidad_viento_promedio_reciente,
+    obtener_resumen_semana,
     obtener_noticias_hoy, crear_noticia, base_responde
 )
+from app.models.horas_estacion import obtener_horas_estacion
 from app.models.reporte_velez import obtener_ultimo_reporte_publicado
 from app.models.resumen_estacion import obtener_resumen_semanal
-from datetime import datetime
+from datetime import datetime, timedelta
 
 bp = Blueprint('api', __name__)
 
@@ -62,6 +66,11 @@ ESTACIONES_MAPA_LLUVIAS = [
 ]
 # 6 estaciones cada 30 min caben en la parte del mapa de la cuota diaria de WU.
 CACHE_MAPA_LLUVIAS_TTL = 1800
+# La estacion que WU no alcanzo a responder conserva su ultimo dato (de hasta una hora) y se
+# vuelve a pedir pronto. Con menos de 10 min, una sola estacion caida se comeria la cuota.
+CACHE_MAPA_REINTENTO_TTL = 600
+MAPA_EDAD_MAXIMA = 3600
+TURNO_MAPA = 20
 
 COLUMNAS_EXPORTAR = [
     ("timestamp", "Fecha/Hora (UTC)"),
@@ -111,18 +120,19 @@ def _nivel_lluvia(mm_hr):
 
 
 def _consultar_estacion_wu(station_id):
-    if not tomar("mapa"):
-        return None
     r = requests.get(
         "https://api.weather.com/v2/pws/observations/current",
         params={"stationId": station_id, "format": "json", "units": "m", "apiKey": WU_API_KEY},
-        timeout=8,
+        timeout=5,
     )
     r.raise_for_status()
-    obs = (r.json().get("observations") or [None])[0]
-    return obs
+    if r.status_code == 204:
+        return None
+    return (r.json().get("observations") or [None])[0]
 
 
+# Un fallo tambien se recuerda ({}): si no, con Open-Meteo caido la portada tardaba 5 s cada vez.
+@cache.memoize(timeout=300)
 def obtener_estimado_open_meteo():
     """Clima actual aproximado (Open-Meteo) para usar cuando la estacion no reporta."""
     try:
@@ -148,7 +158,7 @@ def obtener_estimado_open_meteo():
             "uv_index": cur.get("uv_index"),
         }
     except Exception:
-        return None
+        return {}
 
 
 def get_moon_phase(date):
@@ -197,7 +207,10 @@ def recibir_datos():
     # Con 500 la estacion reintenta; con OK la lectura se perdia sin aviso.
     if not guardar_lectura(datos):
         return "Error guardando", 500
-    cache.delete_memoized(armar_lectura_actual)
+    try:
+        cache.delete_memoized(armar_lectura_actual)
+    except RedisError as e:
+        print(f"[Ingesta] Lectura guardada; no se pudo refrescar la cache: {e}")
     reenviar_al_piloto(datos)
     return "OK", 200
 
@@ -222,11 +235,13 @@ def armar_lectura_actual():
             edad_min = None
 
     if edad_min is not None and edad_min > DATOS_DESACTUALIZADOS_MIN:
+        # Lluvia, sol y rafaga los dice solo la estacion: los de hace horas no son los de ahora.
+        datos.update(lluvia_hora=None, radiacion_solar=None, rafaga_viento=None)
+        if datetime.utcnow() - timedelta(minutes=edad_min) < inicio_hoy_colombia_utc():
+            datos["lluvia_dia"] = None
         estimado = obtener_estimado_open_meteo()
         if estimado:
             datos.update(estimado)
-            # Si llueve o no lo dice solo la estacion; el modelo marca lloviznas que no caen.
-            datos["lluvia_hora"] = None
             datos["fuente"] = "estimado"
             datos["ultimo_dato_real"] = timestamp
         else:
@@ -274,14 +289,13 @@ def api_stats_comparative():
 
     analisis_texto = []
 
-    if len(stats["semanal"]) >= 2:
-        lluvia_s1 = stats["semanal"][0]["lluvia_max_diaria"] or 0
-        lluvia_s2 = stats["semanal"][1]["lluvia_max_diaria"] or 0
-
-        if lluvia_s1 > lluvia_s2:
-            analisis_texto.append(f"En esta semana (Semana {stats['semanal'][0]['semana'].split('-')[1]}) ha llovido más que en la semana pasada.")
-        elif lluvia_s1 < lluvia_s2:
-            analisis_texto.append(f"La semana pasada llovió más que esta semana.")
+    semanas = obtener_analisis_historico('semanas')
+    if len(semanas) >= 2:
+        actual, anterior = semanas[0]["lluvia"], semanas[1]["lluvia"]
+        if actual > anterior:
+            analisis_texto.append(f"En esta semana (Semana {semanas[0]['fecha'].split('-')[1]}) ha llovido más que en la semana pasada.")
+        elif actual < anterior:
+            analisis_texto.append("La semana pasada llovió más que esta semana.")
 
     if len(stats["mensual"]) >= 2:
         temp_m1 = stats["mensual"][0]["temp_max"] or 0
@@ -290,7 +304,7 @@ def api_stats_comparative():
         if temp_m1 > temp_m2:
             analisis_texto.append(f"Este mes ha sido más caluroso que el mes anterior (Max {temp_m1}°C vs {temp_m2}°C).")
         elif temp_m1 < temp_m2:
-            analisis_texto.append(f"El mes anterior fue más caluroso que este mes.")
+            analisis_texto.append("El mes anterior fue más caluroso que este mes.")
 
     return jsonify({
         "datos": stats,
@@ -303,45 +317,110 @@ def _aproximar(coordenada):
     return round(float(coordenada), 2)
 
 
+# La estacion SIEMPRE aparece con su ubicacion fija. Si WU no reporta queda
+# en gris 'sin_dato'; lluvia_rate manda el color y el parpadeo.
+def _entrada_vacia(est):
+    return {
+        "id": est["id"], "nombre": est["nombre"],
+        "lat": _aproximar(est["lat"]), "lon": _aproximar(est["lon"]),
+        "lluvia_mm": None, "nivel": "sin_dato", "lluvia_rate": None,
+        "temp": None, "humedad": None, "viento": None, "obs_local": None,
+    }
+
+
+MAPA_SIN_DATOS = [_entrada_vacia(est) for est in ESTACIONES_MAPA_LLUVIAS]
+
+
+def _entrada_mapa(est):
+    """None si WU no respondio. Una estacion apagada si responde, solo que sin datos."""
+    entrada = _entrada_vacia(est)
+    try:
+        obs = _consultar_estacion_wu(est["id"])
+    except Exception as e:
+        print(f"[MapaLluvias] Error consultando {est['id']}: {sin_llave(e)}")
+        return None
+    if obs:
+        metric = obs.get("metric", {})
+        lluvia_rate = metric.get("precipRate")
+        entrada.update({
+            "lat": _aproximar(obs.get("lat") or est["lat"]),
+            "lon": _aproximar(obs.get("lon") or est["lon"]),
+            "lluvia_mm": metric.get("precipTotal"),
+            "nivel": _nivel_lluvia(lluvia_rate),
+            "lluvia_rate": lluvia_rate,
+            "temp": metric.get("temp"),
+            "humedad": obs.get("humidity"),
+            "viento": metric.get("windSpeed"),
+            "obs_local": obs.get("obsTimeLocal"),
+        })
+    return entrada
+
+
+def _edad(guardadas, est):
+    momento, _ = guardadas.get(est["id"], (0, None))
+    return time.time() - momento
+
+
+def _consultar_mapa(guardadas):
+    """Pone al dia en `guardadas` (id -> hora y entrada) las estaciones vencidas. False si falto alguna."""
+    vencidas = [e for e in ESTACIONES_MAPA_LLUVIAS if _edad(guardadas, e) >= CACHE_MAPA_LLUVIAS_TTL]
+    if not vencidas:
+        return True
+    if not tomar("mapa", cantidad=len(vencidas)):
+        return False
+    ahora = time.time()
+    with ThreadPoolExecutor(max_workers=len(vencidas)) as hilos:
+        respuestas = list(hilos.map(_entrada_mapa, vencidas))
+    guardadas.update({e["id"]: (ahora, r) for e, r in zip(vencidas, respuestas) if r})
+    return all(respuestas)
+
+
+def _armar_mapa(guardadas):
+    return [
+        guardadas[e["id"]][1] if _edad(guardadas, e) < MAPA_EDAD_MAXIMA else _entrada_vacia(e)
+        for e in ESTACIONES_MAPA_LLUVIAS
+    ]
+
+
+def _mapa_de_otra_visita(esperar=time.sleep):
+    for _ in range(30):
+        esperar(0.2)
+        entradas = cache.get('mapa_lluvias')
+        if entradas is not None:
+            return entradas
+    return None
+
+
+def _mapa_con_cache():
+    entradas = cache.get('mapa_lluvias')
+    if entradas is not None:
+        return entradas
+    guardadas = cache.get('mapa_lluvias_ultimo') or {}
+    # Consulta una sola visita; las demas usan el ultimo dato bueno o esperan ese resultado.
+    if not cache.add('mapa_lluvias_turno', 1, timeout=TURNO_MAPA):
+        return _armar_mapa(guardadas) if guardadas else _mapa_de_otra_visita() or MAPA_SIN_DATOS
+    try:
+        completo = _consultar_mapa(guardadas)
+        entradas = _armar_mapa(guardadas)
+        cache.set('mapa_lluvias_ultimo', guardadas, timeout=MAPA_EDAD_MAXIMA)
+        cache.set('mapa_lluvias', entradas, timeout=CACHE_MAPA_LLUVIAS_TTL if completo else CACHE_MAPA_REINTENTO_TTL)
+        return entradas
+    finally:
+        cache.delete('mapa_lluvias_turno')
+
+
 @bp.route('/api/mapa_lluvias')
 @limiter.limit("60 per hour")
-@cache.cached(timeout=CACHE_MAPA_LLUVIAS_TTL)
 def api_mapa_lluvias():
     if not WU_API_KEY:
         return jsonify([])
+    try:
+        return jsonify(_mapa_con_cache())
+    except RedisError as e:
+        # Sin contador no se consulta WU: agotar la cuota cortaria la lectura de la estacion.
+        print(f"[MapaLluvias] Sin Redis: {e}")
+        return jsonify(MAPA_SIN_DATOS)
 
-    resultado = []
-    for est in ESTACIONES_MAPA_LLUVIAS:
-        # La estacion SIEMPRE aparece con su ubicacion fija. Si WU no
-        # reporta (caida), queda en gris 'sin_dato' y sin valores; lluvia_rate
-        # manda el color y el parpadeo, asi que al parar de llover vuelve sola.
-        entrada = {
-            "id": est["id"], "nombre": est["nombre"],
-            "lat": _aproximar(est["lat"]), "lon": _aproximar(est["lon"]),
-            "lluvia_mm": None, "nivel": "sin_dato", "lluvia_rate": None,
-            "temp": None, "humedad": None, "viento": None, "obs_local": None,
-        }
-        try:
-            obs = _consultar_estacion_wu(est["id"])
-            if obs:
-                metric = obs.get("metric", {})
-                lluvia_rate = metric.get("precipRate")
-                entrada.update({
-                    "lat": _aproximar(obs.get("lat") or est["lat"]),
-                    "lon": _aproximar(obs.get("lon") or est["lon"]),
-                    "lluvia_mm": metric.get("precipTotal"),
-                    "nivel": _nivel_lluvia(lluvia_rate),
-                    "lluvia_rate": lluvia_rate,
-                    "temp": metric.get("temp"),
-                    "humedad": obs.get("humidity"),
-                    "viento": metric.get("windSpeed"),
-                    "obs_local": obs.get("obsTimeLocal"),
-                })
-        except Exception as e:
-            print(f"[MapaLluvias] Error consultando {est['id']}: {e}")
-        resultado.append(entrada)
-
-    return jsonify(resultado)
 
 @bp.route('/api/estacion/<station_id>/historial')
 @limiter.limit("80 per hour")
@@ -355,8 +434,7 @@ def api_estacion_historial(station_id):
     # queda guardado en la base de datos para uso interno/privado.
     dias = request.args.get('dias', 7, type=int)
     dias = max(1, min(dias, 7))
-    datos = obtener_historial_estacion(station_id, dias)
-    return jsonify(datos)
+    return jsonify([h.to_dict() for h in obtener_horas_estacion(station_id, dias)])
 
 
 @bp.route('/api/estacion/<station_id>/semana')
@@ -414,7 +492,8 @@ def api_reporte_velez_pdf():
 @cache.cached(timeout=300, query_string=True)
 def api_analisis():
     tipo = request.args.get('tipo', 'dias')
-    if tipo not in ('dias', 'semanas', 'meses', 'años', 'anos'):
+    tipo = 'años' if tipo == 'anos' else tipo
+    if tipo not in PERIODOS_ANALISIS:
         return jsonify({"error": "tipo invalido"}), 400
     datos = obtener_analisis_historico(tipo)
     return jsonify(datos)
@@ -441,14 +520,16 @@ def api_fecha():
 def api_exportar():
     dias = request.args.get('dias', 7, type=int)
     dias = max(1, min(dias, 90))
-    lecturas = obtener_lecturas_rango(dias)
+    desde = datetime.utcnow() - timedelta(days=dias)
+    # Fila por fila: con todo en memoria, varias descargas a la vez tumbaban el contenedor.
+    filas = db.session.query(*[getattr(Lectura, campo) for campo, _ in COLUMNAS_EXPORTAR]).filter(
+        Lectura.timestamp >= desde).order_by(Lectura.timestamp.asc()).yield_per(1000)
 
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Clima"
+    wb = Workbook(write_only=True)
+    ws = wb.create_sheet("Clima")
     ws.append([titulo for _, titulo in COLUMNAS_EXPORTAR])
-    for l in lecturas:
-        ws.append([l.get(campo) for campo, _ in COLUMNAS_EXPORTAR])
+    for momento, *valores in filas:
+        ws.append([momento.isoformat() + "Z", *valores])
 
     buffer = io.BytesIO()
     wb.save(buffer)

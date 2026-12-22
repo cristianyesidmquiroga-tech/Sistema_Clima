@@ -36,6 +36,7 @@
 }
 .gw-radar-toggle {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   font-size: 12px;
@@ -44,7 +45,6 @@
   cursor: pointer;
   user-select: none;
 }
-.gw-radar-toggle input { cursor: pointer; }
 .gw-sat-hora { opacity: 0.85; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .gw-radar-toggle select {
   background: rgba(0,0,0,0.2);
@@ -69,7 +69,11 @@
   z-index: 0;
   position: relative;
   overflow: hidden;
+  text-shadow: none;
 }
+.gw-rain-map.leaflet-container { font-family: inherit; }
+.gw-rain-map .gw-marker { display: flex; align-items: center; justify-content: center; }
+.gw-rain-map .gw-marker svg { display: block; }
 .gw-rain-legend {
   display: flex;
   flex-wrap: wrap;

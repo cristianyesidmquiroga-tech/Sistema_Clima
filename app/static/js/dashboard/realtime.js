@@ -31,7 +31,7 @@ async function fetchRealTime() {
       const thisMin = lastRawData.timestamp?.substring(0, 16);
       if (lastMin !== thisMin) {
         historyData.push(lastRawData);
-        const corte = new Date(Date.now() - 24 * 60 * 60 * 1000);
+        const corte = new Date(Date.now() - HORAS_HISTORIAL * 60 * 60 * 1000);
         historyData = historyData.filter(d => new Date(d.timestamp) >= corte);
       }
     }

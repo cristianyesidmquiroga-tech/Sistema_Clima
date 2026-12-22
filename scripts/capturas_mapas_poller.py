@@ -18,6 +18,7 @@ docs/archivo_capturas_mapas.md para el detalle completo):
   (ver marcar_capturas_comprimidas en app/models/reporte_velez.py).
 """
 import os
+import re
 import sys
 import zipfile
 import requests
@@ -26,19 +27,19 @@ from collections import defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from scripts.latido import dormir
+from scripts.latido import dormir, latir
 
 from app import create_app
 from app.models.reporte_velez import (
-    guardar_captura_mapa, obtener_capturas_pendientes_de_comprimir,
-    marcar_capturas_comprimidas,
+    guardar_captura_mapa, marcar_capturas_comprimidas,
 )
 
 CAPTURA_INTERVALO = int(os.environ.get("CAPTURAS_MAPAS_INTERVALO", str(24 * 60 * 60)))
 DIAS_ANTES_DE_COMPRIMIR = 90
+FECHA = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 # Mismos layer/tileMatrixSet/tile de referencia que ya usa y tiene
-# verificado el mapa de estaciones (ver CAPAS_SATELITE y TILES_REGION en
+# verificado el mapa de estaciones (ver CAPAS_SATELITE y TILE_REGION en
 # app/static/js/dashboard/map-satellite.js) - el zoom y el tile deben
 # coincidir con el tileMatrixSet exacto, cada set tiene su propia
 # cuadricula nativa.
@@ -72,7 +73,7 @@ def _horas_gibs_candidatas():
     con datos reales (mismo enfoque que encontrarHoraValida() en
     map-satellite.js, reimplementado server-side)."""
     candidatos = []
-    for atras in range(20, 90, 10):
+    for atras in range(20, 250, 10):
         t = datetime.utcnow() - timedelta(minutes=atras)
         t = t.replace(second=0, microsecond=0)
         t = t.replace(minute=(t.minute // 10) * 10)
@@ -83,6 +84,7 @@ def _horas_gibs_candidatas():
 def _capturar_capa(nombre_capa, cfg, fecha):
     contenido = None
     for tiempo in _horas_gibs_candidatas():
+        latir()
         try:
             r = requests.get(_tile_url(cfg, tiempo), timeout=15)
             if r.status_code == 200 and len(r.content) > 2000:
@@ -98,8 +100,17 @@ def _capturar_capa(nombre_capa, cfg, fecha):
     os.makedirs(DIR_CAPTURAS, exist_ok=True)
     nombre_archivo = f"{nombre_capa}_{fecha.isoformat()}.png"
     ruta_absoluta = os.path.join(DIR_CAPTURAS, nombre_archivo)
-    with open(ruta_absoluta, "wb") as f:
-        f.write(contenido)
+    # Aparte y luego se cambia: con el disco lleno no se dana la captura que ya estaba.
+    ruta_temporal = f"{ruta_absoluta}.tmp"
+    try:
+        with open(ruta_temporal, "wb") as f:
+            f.write(contenido)
+        os.replace(ruta_temporal, ruta_absoluta)
+    except OSError as e:
+        if os.path.exists(ruta_temporal):
+            os.remove(ruta_temporal)
+        print(f"[CapturasMapas] {nombre_capa}: no se pudo guardar: {e}")
+        return
     ruta_relativa = f"/static/img/reporte-velez/capturas/{nombre_archivo}"
     guardar_captura_mapa(MAPA, nombre_capa, fecha, ruta_relativa)
     print(f"[CapturasMapas] {nombre_capa}: guardada {ruta_relativa}")
@@ -111,37 +122,64 @@ def capturar_hoy():
         _capturar_capa(nombre_capa, cfg, hoy)
 
 
-def comprimir_capturas_viejas():
-    """Agrupa por mes las capturas con mas de 3 meses y las empaqueta en
-    un .zip, liberando espacio de los PNG individuales sin perder el
-    dato (ver docs/archivo_capturas_mapas.md)."""
-    for nombre_capa in CAPAS_SATELITE:
-        pendientes = obtener_capturas_pendientes_de_comprimir(MAPA, nombre_capa, DIAS_ANTES_DE_COMPRIMIR)
-        if not pendientes:
-            continue
-        por_mes = defaultdict(list)
-        for captura in pendientes:
-            mes = captura["fecha_captura"][:7]  # YYYY-MM
-            por_mes[mes].append(captura)
+def _capturas_viejas(nombre_capa, hoy):
+    """PNG con mas de 3 meses, por mes. Manda lo que hay en el disco y no la
+    base: asi tambien se empacan los que quedaron marcados sin haber entrado al zip."""
+    limite = (hoy - timedelta(days=DIAS_ANTES_DE_COMPRIMIR)).isoformat()
+    por_mes = defaultdict(list)
+    prefijo = f"{nombre_capa}_"
+    for archivo in sorted(os.listdir(DIR_CAPTURAS) if os.path.isdir(DIR_CAPTURAS) else []):
+        fecha = archivo[len(prefijo):-len(".png")]
+        if archivo.startswith(prefijo) and archivo.endswith(".png") and FECHA.fullmatch(fecha) and fecha < limite:
+            por_mes[fecha[:7]].append((fecha, archivo))
+    return por_mes
 
-        os.makedirs(DIR_ARCHIVO_COMPRIMIDO, exist_ok=True)
-        for mes, capturas in por_mes.items():
+
+def _leer(archivo):
+    with open(os.path.join(DIR_CAPTURAS, archivo), "rb") as f:
+        return f.read()
+
+
+def _empacar(ruta_zip, archivos):
+    """Arma el zip aparte y lo cambia de una sola vez: un corte a mitad de camino
+    no puede danar el que ya existe."""
+    temporal = f"{ruta_zip}.tmp"
+    with zipfile.ZipFile(temporal, "w", zipfile.ZIP_DEFLATED) as nuevo:
+        if os.path.exists(ruta_zip):
+            with zipfile.ZipFile(ruta_zip) as anterior:
+                for nombre in dict.fromkeys(anterior.namelist()):
+                    if nombre not in archivos:
+                        nuevo.writestr(nombre, anterior.read(nombre))
+        for archivo in archivos:
+            nuevo.writestr(archivo, _leer(archivo))
+    with zipfile.ZipFile(temporal) as listo:
+        for archivo in archivos:
+            if listo.read(archivo) != _leer(archivo):
+                raise OSError(f"{archivo} no quedo igual dentro del zip")
+    with open(temporal, "rb+") as f:
+        os.fsync(f.fileno())
+    os.replace(temporal, ruta_zip)
+
+
+def comprimir_capturas_viejas(hoy=None):
+    """Empaqueta en un .zip mensual las capturas con mas de 3 meses, sin
+    perder el dato (ver docs/archivo_capturas_mapas.md)."""
+    hoy = hoy or datetime.utcnow().date()
+    for nombre_capa in CAPAS_SATELITE:
+        for mes, capturas in _capturas_viejas(nombre_capa, hoy).items():
+            os.makedirs(DIR_ARCHIVO_COMPRIMIDO, exist_ok=True)
             nombre_zip = f"{nombre_capa}_{mes}.zip"
-            ruta_zip = os.path.join(DIR_ARCHIVO_COMPRIMIDO, nombre_zip)
-            fechas = []
-            comprimidos = []
-            with zipfile.ZipFile(ruta_zip, "a", zipfile.ZIP_DEFLATED) as zf:
-                for captura in capturas:
-                    ruta_png = os.path.join(DIR_BASE, captura["ruta_archivo"].lstrip("/"))
-                    if os.path.exists(ruta_png):
-                        zf.write(ruta_png, arcname=os.path.basename(ruta_png))
-                        comprimidos.append(ruta_png)
-                    fechas.append(captura["fecha_captura"])
+            archivos = [archivo for _, archivo in capturas]
+            try:
+                _empacar(os.path.join(DIR_ARCHIVO_COMPRIMIDO, nombre_zip), archivos)
+            except (OSError, zipfile.BadZipFile) as e:
+                print(f"[CapturasMapas] {nombre_zip} no se pudo armar, los PNG se conservan: {e}")
+                continue
             # Se borra despues de marcar: si marcar falla, la base no queda apuntando a archivos borrados.
-            marcar_capturas_comprimidas(MAPA, nombre_capa, fechas, f"archivo_datos/capturas_mapas/{nombre_zip}")
-            for ruta_png in comprimidos:
-                os.remove(ruta_png)
-            print(f"[CapturasMapas] Comprimidas {len(fechas)} capturas de {nombre_capa} ({mes}) en {nombre_zip}")
+            marcar_capturas_comprimidas(MAPA, nombre_capa, [f for f, _ in capturas], f"archivo_datos/capturas_mapas/{nombre_zip}")
+            for archivo in archivos:
+                os.remove(os.path.join(DIR_CAPTURAS, archivo))
+            print(f"[CapturasMapas] Comprimidas {len(capturas)} capturas de {nombre_capa} ({mes}) en {nombre_zip}")
 
 
 def run():

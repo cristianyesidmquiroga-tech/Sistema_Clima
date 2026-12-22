@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from scripts.latido import dormir
 
 from app import create_app
-from app.models.models import obtener_lecturas_rango
+from app.models.models import obtener_resumen_semana
 from app.models.reporte_velez import (
     guardar_reporte_publicado, obtener_historial_reportes_publicados,
     obtener_lecturas_fews_semana, obtener_ultimo_reporte_publicado,
@@ -60,17 +60,15 @@ def _resumen_municipios(dias=DIAS_RESUMEN_MUNICIPIOS):
 
 
 def _resumen_estacion_propia():
-    lecturas = obtener_lecturas_rango(7)
-    if not lecturas:
+    semana = obtener_resumen_semana()
+    if semana.get("temp_max") is None and semana.get("viento_max") is None:
         return None
-    temps = [l["temp_exterior"] for l in lecturas if l.get("temp_exterior") is not None]
-    lluvias = [l["lluvia_dia"] for l in lecturas if l.get("lluvia_dia") is not None]
-    vientos = [l["velocidad_viento"] for l in lecturas if l.get("velocidad_viento") is not None]
     return {
-        "temp_max": round(max(temps), 1) if temps else None,
-        "temp_min": round(min(temps), 1) if temps else None,
-        "lluvia_mm": round(max(lluvias), 1) if lluvias else None,
-        "viento_max": round(max(vientos), 1) if vientos else None,
+        "temp_max": semana["temp_max"],
+        "temp_min": semana["temp_min"],
+        "lluvia_mm": semana["lluvia_semana"],
+        "lluvia_sumada": True,
+        "viento_max": semana["viento_max"],
     }
 
 
@@ -79,6 +77,9 @@ def _analisis_historico(estacion_propia):
     if len(anteriores) < 1 or not estacion_propia:
         return []
     anterior = anteriores[0]["contenido"].get("estacion_propia") or {}
+    # Los reportes viejos guardaban solo el dia mas lluvioso: no se comparan con una suma.
+    if not anterior.get("lluvia_sumada"):
+        return []
     texto = []
     lluvia_actual = estacion_propia.get("lluvia_mm")
     lluvia_anterior = anterior.get("lluvia_mm")

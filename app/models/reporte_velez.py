@@ -154,34 +154,6 @@ def marcar_capturas_comprimidas(mapa, capa, fechas, ruta_zip):
     db.session.commit()
 
 
-# ─── CAPTURAS DE MAPAS: CONSULTA ───────────────────────────────────
-def obtener_capturas_recientes(mapa, capa, dias=90):
-    """Capturas sin comprimir de los ultimos N dias (para armar el
-    timelapse). Las comprimidas (>3 meses) se consultan aparte, extrayendo
-    el zip correspondiente (ver docs/archivo_capturas_mapas.md)."""
-    limite = (datetime.utcnow() - timedelta(days=dias)).date()
-    filas = CapturaMapa.query.filter(
-        CapturaMapa.mapa == mapa,
-        CapturaMapa.capa == capa,
-        CapturaMapa.fecha_captura >= limite,
-        CapturaMapa.comprimido.is_(False),
-    ).order_by(CapturaMapa.fecha_captura.asc()).all()
-    return [f.to_dict() for f in filas]
-
-
-def obtener_capturas_pendientes_de_comprimir(mapa, capa, dias=90):
-    """Capturas sin comprimir con mas de N dias de antiguedad (candidatas
-    para el proximo lote de compresion mensual)."""
-    limite = (datetime.utcnow() - timedelta(days=dias)).date()
-    filas = CapturaMapa.query.filter(
-        CapturaMapa.mapa == mapa,
-        CapturaMapa.capa == capa,
-        CapturaMapa.fecha_captura < limite,
-        CapturaMapa.comprimido.is_(False),
-    ).order_by(CapturaMapa.fecha_captura.asc()).all()
-    return [f.to_dict() for f in filas]
-
-
 # ─── LECTURAS FEWS DIARIAS: ESCRITURA ──────────────────────────────
 def guardar_lectura_fews_diaria(station_id, nombre_estacion, municipio, fecha, nivel, caudal, lluvia, temp):
     """1 fila por estacion por dia. Si el poller ya guardo hoy (ej. se

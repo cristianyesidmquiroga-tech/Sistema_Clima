@@ -8,6 +8,7 @@ asi una tabla vacia (despliegue nuevo) o un hueco por caida se llenan solos.
 """
 import os
 import sys
+import time
 from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -15,21 +16,42 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from scripts.latido import dormir
 
 from app import create_app
-from scripts.backfill_historial_wu import traer_dia, dia_ya_guardado, ESTACIONES_DEFAULT
+from app.cuota_wu import ConsultaNegada, sin_llave
+from app.models.models import db
+from scripts.backfill_historial_wu import ESTACIONES_DEFAULT, PAUSA, hoy_colombia, traer_dia
 
-POLL_INTERVAL = int(os.environ.get("HISTORIAL_POLL_INTERVAL", "3600"))
+# Con menos de una hora, refrescar el dia de hoy se come la cuota y los huecos nunca se llenan.
+POLL_INTERVAL = max(3600, int(os.environ.get("HISTORIAL_POLL_INTERVAL", "3600")))
 VENTANA_DIAS = int(os.environ.get("HISTORIAL_VENTANA_DIAS", "8"))
 
 
-def fechas_a_completar(hoy, ventana_dias, ya_guardado):
-    """Dias a traer: hoy siempre (se refresca), y los anteriores de la
-    ventana solo si aun no estan guardados."""
-    fechas = []
+def pendientes(hoy, ventana_dias, estaciones, cerrados):
+    """Primero el dia de hoy de todas (se refresca siempre) y luego los dias
+    pasados que aun no se han traido completos."""
+    pares = []
     for offset in range(ventana_dias):
         fecha = hoy - timedelta(days=offset)
-        if offset == 0 or not ya_guardado(fecha):
-            fechas.append(fecha)
-    return fechas
+        pares += [(e, fecha) for e in estaciones if offset == 0 or (e, fecha) not in cerrados]
+    return pares
+
+
+def completar(hoy, cerrados, traer=traer_dia, esperar=time.sleep, cerrar_antes_de=None):
+    for station_id, fecha in pendientes(hoy, VENTANA_DIAS, ESTACIONES_DEFAULT, cerrados):
+        filas = None
+        try:
+            filas = traer(station_id, fecha)
+        except ConsultaNegada as e:
+            print(f"[HistorialPoller] WU no admite mas consultas, sigo en la proxima vuelta: {e}")
+            return
+        except Exception as e:
+            db.session.rollback()
+            print(f"[HistorialPoller] Error {station_id} {fecha}: {sin_llave(e)}")
+        if filas:
+            print(f"[HistorialPoller] {station_id} {fecha}: {filas} horas")
+        # Tener una hora guardada no basta: el dia solo se cierra si se trajo despues de terminar.
+        if filas is not None and fecha < (cerrar_antes_de or hoy):
+            cerrados.add((station_id, fecha))
+        esperar(PAUSA)
 
 
 def run():
@@ -37,26 +59,13 @@ def run():
     if not os.environ.get("WU_API_KEY"):
         print(f"[HistorialPoller] Falta WU_API_KEY; reintento cada {POLL_INTERVAL}s.")
     print(f"[HistorialPoller] Iniciado. Estaciones={ESTACIONES_DEFAULT} ventana={VENTANA_DIAS}d intervalo={POLL_INTERVAL}s")
+    cerrados = set()
     while True:
         if os.environ.get("WU_API_KEY"):
             with app.app_context():
-                hoy = datetime.utcnow().date()
-                for station_id in ESTACIONES_DEFAULT:
-                    # Un error de base aqui mataba el proceso entero; ahora solo salta esta estacion.
-                    try:
-                        fechas = fechas_a_completar(
-                            hoy, VENTANA_DIAS, lambda f: dia_ya_guardado(station_id, f)
-                        )
-                    except Exception as e:
-                        print(f"[HistorialPoller] Error revisando {station_id}: {e}")
-                        continue
-                    for fecha in fechas:
-                        try:
-                            filas = traer_dia(station_id, fecha)
-                            if filas:
-                                print(f"[HistorialPoller] {station_id} {fecha}: {filas} horas")
-                        except Exception as e:
-                            print(f"[HistorialPoller] Error {station_id} {fecha}: {e}")
+                # WU puede tardar en completar la ultima hora: ayer se cierra una hora despues de medianoche.
+                hace_una_hora = datetime.utcnow() - timedelta(hours=1)
+                completar(hoy_colombia(), cerrados, cerrar_antes_de=hoy_colombia(hace_una_hora))
         dormir(POLL_INTERVAL)
 
 

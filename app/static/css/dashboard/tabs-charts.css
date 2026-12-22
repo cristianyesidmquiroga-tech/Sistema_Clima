@@ -234,6 +234,8 @@
 .gw-history-panel { margin-bottom: 10px; }
 .gw-history-header {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 16px;

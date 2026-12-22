@@ -37,6 +37,7 @@ function switchTempUnit(unit) {
     b.classList.toggle('active', b.getAttribute('data-unit') === unit)
   );
   if (lastRawData) renderRealTime(lastRawData);
+  if (datosMapa) actualizarPromedioRegional(datosMapa);
   renderMainChart();
   fetchForecast();
   fetchAnalisisHistorico();
@@ -47,37 +48,17 @@ function switchTempUnit(unit) {
 const clockEl = document.getElementById('gwClock');
 if (clockEl) clockEl.addEventListener('click', () => {
   setTimeFmt(timeFmt === '24' ? '12' : '24');
-  document.querySelectorAll('#timeToggle .gw-toggle-btn').forEach(b =>
-    b.classList.toggle('active', b.getAttribute('data-fmt') === timeFmt)
-  );
   updateClock();
   renderMainChart();
   fetchForecast();
-});
-
-// También los botones del header si existen
-document.querySelectorAll('#timeToggle .gw-toggle-btn').forEach(btn => {
-  btn.addEventListener('click', e => {
-    document.querySelectorAll('#timeToggle .gw-toggle-btn').forEach(b => b.classList.remove('active'));
-    e.target.classList.add('active');
-    setTimeFmt(e.target.getAttribute('data-fmt'));
-    updateClock();
-    renderMainChart();
-    fetchForecast();
-  });
 });
 
 function applyStoredPrefs() {
   document.querySelectorAll('#tempToggle .gw-toggle-btn').forEach(btn => {
     btn.classList.toggle('active', btn.getAttribute('data-unit') === tempUnit);
   });
-  document.querySelectorAll('#timeToggle .gw-toggle-btn').forEach(btn => {
-    btn.classList.toggle('active', btn.getAttribute('data-fmt') === timeFmt);
-  });
-  const unitCEl2 = document.getElementById('unitC');
-  const unitFEl2 = document.getElementById('unitF');
-  if (unitCEl2) unitCEl2.classList.toggle('active', tempUnit === 'C');
-  if (unitFEl2) unitFEl2.classList.toggle('active', tempUnit === 'F');
+  if (unitCEl) unitCEl.classList.toggle('active', tempUnit === 'C');
+  if (unitFEl) unitFEl.classList.toggle('active', tempUnit === 'F');
 }
 
 // ─── POPOVER INFO ─────────────────────────────────────────────

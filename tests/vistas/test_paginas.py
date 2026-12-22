@@ -1,4 +1,10 @@
+from datetime import datetime, timedelta, timezone
+from io import BytesIO
+
 import pytest
+from openpyxl import load_workbook
+
+from app.models.models import Lectura, db
 
 PAGINAS = ['/', '/mapa-estaciones', '/reporte-velez', '/privacidad', '/nosotros']
 
@@ -55,6 +61,20 @@ def test_cabeceras_de_seguridad(client):
     csp = h['Content-Security-Policy']
     assert "font-src 'self' data:" in csp
     assert 'rainviewer' not in csp
+
+
+def test_exportar_trae_las_lecturas_en_orden(client, sesion):
+    ahora = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+    for minutos, temp in ((10, 21), (60, 19)):
+        fila = Lectura(temp_exterior=temp, lluvia_dia=1.5)
+        fila.timestamp = ahora - timedelta(minutes=minutos)
+        db.session.add(fila)
+    db.session.commit()
+    hoja = load_workbook(BytesIO(client.get('/api/exportar?dias=1').data))['Clima']
+    filas = list(hoja.values)
+    assert filas[0][:2] == ('Fecha/Hora (UTC)', 'Temp. Exterior (C)')
+    assert [f[1] for f in filas[1:]] == [19, 21]
+    assert filas[1][0] == (ahora - timedelta(minutes=60)).isoformat() + 'Z'
 
 
 def test_exportar_devuelve_un_excel(client):

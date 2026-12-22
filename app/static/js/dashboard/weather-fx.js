@@ -100,7 +100,7 @@ window.WeatherFX = {
       container.className = `gw-container sky-${mode}`;
     }
 
-    // El fondo (bg_sunny.png) se mantiene siempre igual según lo solicitado por el usuario,
+    // El fondo (bg_sunny.webp) se mantiene siempre igual según lo solicitado por el usuario,
     // solo cambia el tintado (overlay) a través de --container-bg.
 
     initParticles();

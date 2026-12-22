@@ -3,11 +3,13 @@ from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from flask_caching import Cache
+from sqlalchemy import text
 from werkzeug.middleware.proxy_fix import ProxyFix
 from app.models.models import db
 from app.security import limite_dinamico_por_pais, alertar_limite_excedido
 from app.estaticos import url_estatico, cache_de_estaticos
 from app.cloudflare import IPDesdeCloudflare
+import mimetypes
 import os
 import re
 from urllib.parse import urlsplit
@@ -29,9 +31,14 @@ limiter = Limiter(
     key_func=get_remote_address,
     default_limits=[_limite_dinamico],
     on_breach=_en_ruptura_de_limite,
+    # Si Redis se cae se cuenta en memoria: sin esto toda la pagina y la ingesta daban 500.
+    in_memory_fallback_enabled=True,
 )
 
 cache = Cache()
+
+# La imagen slim no conoce la extension y sin el tipo Cloudflare no lo comprime.
+mimetypes.add_type('application/geo+json', '.geojson')
 
 
 def create_app():
@@ -145,6 +152,16 @@ def create_app():
             # la app: la tabla igual queda creada por el otro proceso.
             print(f"[DB] Aviso creando tablas (probable carrera entre workers): {e}")
             db.session.rollback()
+        try:
+            # create_all no agrega indices a una tabla que ya existe. Se mira antes de
+            # crear porque CREATE INDEX frena las escrituras aunque el indice ya este.
+            if db.session.execute(text("SELECT to_regclass('ix_lecturas_timestamp')")).scalar() is None:
+                db.session.execute(text("SET LOCAL lock_timeout = '5s'"))
+                db.session.execute(text('CREATE INDEX IF NOT EXISTS ix_lecturas_timestamp ON lecturas (timestamp)'))
+            db.session.commit()
+        except Exception as e:
+            print(f"[DB] Aviso creando el indice de lecturas: {e}")
+            db.session.rollback()
 
     @app.context_processor
     def _inyectar_anio():
@@ -180,14 +197,11 @@ def create_app():
         )
         response.headers['Content-Security-Policy'] = (
             "default-src 'self'; "
-            # 'unsafe-eval' es necesario porque el cargador de modulos Dojo
-            # (usado internamente por la ArcGIS API for JavaScript 3.x) lo
-            # requiere para funcionar; sin esto el mapa no carga.
-            "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://js.arcgis.com https://static.cloudflareinsights.com; "
-            "style-src 'self' 'unsafe-inline' https://js.arcgis.com https://fonts.googleapis.com; "
-            "font-src 'self' data: https://fonts.gstatic.com https://js.arcgis.com; "
-            "img-src 'self' data: https://*.tile.openstreetmap.org https://js.arcgis.com https://gibs.earthdata.nasa.gov; "
-            "connect-src 'self' https://js.arcgis.com https://api.open-meteo.com https://gibs.earthdata.nasa.gov https://cloudflareinsights.com; "
+            "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; "
+            "style-src 'self' 'unsafe-inline'; "
+            "font-src 'self' data:; "
+            "img-src 'self' data: https://tile.openstreetmap.org https://gibs.earthdata.nasa.gov; "
+            "connect-src 'self' https://api.open-meteo.com https://gibs.earthdata.nasa.gov https://cloudflareinsights.com; "
             "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
         )
         return response

@@ -24,3 +24,9 @@ test('sin dato de temperatura muestra -- y no 0', () => {
   assert.equal(ctx.tempOGuion(undefined), '--');
   assert.equal(ctx.tempOGuion(0), '0.0 °C');
 });
+
+test('de dia sin dato de sol no afirma que esta soleado ni nublado', () => {
+  assert.equal(ctx.getCondition({ radiacion_solar: null }, a_las(15)).text, 'Sin dato');
+  assert.equal(ctx.getCondition({ radiacion_solar: 0 }, a_las(15)).text, 'Nublado');
+  assert.equal(ctx.getCondition({ radiacion_solar: 700 }, a_las(15)).text, 'Soleado');
+});

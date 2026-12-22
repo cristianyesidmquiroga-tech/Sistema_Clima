@@ -8,7 +8,7 @@ def sembrar(station_id, horas=30):
     for h in range(horas):
         db.session.add(HistorialEstacion(
             station_id=station_id, timestamp=ahora - timedelta(hours=h),
-            temp_max=20 + h * 0.1, temp_min=15 - h * 0.1, lluvia_mm=0.2))
+            temp_max=20 + h * 0.1, temp_min=15 - h * 0.1, lluvia_mm=2))
     db.session.commit()
 
 
@@ -28,7 +28,8 @@ def test_semana_con_datos_trae_extremos_y_dias(client, sesion):
     assert cuerpo['extremos']['temperatura']['min']['valor'] == 12.1
     assert cuerpo['extremos']['temperatura']['max']['dia']
     assert len(cuerpo['por_dia']) >= 2
-    assert cuerpo['extremos']['lluvia']['total'] == 6.0
+    # WU repite en cada hora el acumulado del dia: 2 mm por dia, no 2 mm por hora.
+    assert cuerpo['extremos']['lluvia']['total'] == 2 * len(cuerpo['por_dia'])
 
 
 def test_semana_solo_cuenta_la_estacion_pedida(client, sesion):

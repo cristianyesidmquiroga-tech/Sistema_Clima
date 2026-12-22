@@ -23,7 +23,11 @@ const WMO = {
   63:{t:'Lluvia mod',i:'/static/img/mapa-estaciones/icon-rain.svg'},
   65:{t:'Lluvia intensa',i:'/static/img/mapa-estaciones/icon-rain.svg'},
   80:{t:'Chubascos',i:'/static/img/mapa-estaciones/icon-rain.svg'},
-  95:{t:'Tormenta',i:'/static/img/mapa-estaciones/icon-rain.svg'}
+  81:{t:'Chubascos mod',i:'/static/img/mapa-estaciones/icon-rain.svg'},
+  82:{t:'Chubascos fuertes',i:'/static/img/mapa-estaciones/icon-rain.svg'},
+  95:{t:'Tormenta',i:'/static/img/mapa-estaciones/icon-rain.svg'},
+  96:{t:'Tormenta con granizo',i:'/static/img/mapa-estaciones/icon-rain.svg'},
+  99:{t:'Tormenta con granizo',i:'/static/img/mapa-estaciones/icon-rain.svg'}
 };
 
 // ─── PREFERENCIAS (persisten en localStorage) ─────────────────
@@ -127,6 +131,47 @@ function cadaCiertoTiempo(fn, ms) {
   });
 }
 
+// ─── CARGA DIFERIDA ───────────────────────────────────────────
+function cargarScript(src) {
+  return new Promise((listo, falla) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = listo;
+    s.onerror = () => falla(new Error(`No se pudo cargar ${src}`));
+    document.head.appendChild(s);
+  });
+}
+
+let chartPedido = null;
+function conChart() {
+  if (typeof Chart !== 'undefined') return Promise.resolve();
+  if (!chartPedido) {
+    chartPedido = cargarScript(document.body.dataset.chartJs).catch(e => { chartPedido = null; throw e; });
+  }
+  return chartPedido;
+}
+
+function cuandoCargue(fn) {
+  const correr = () => ('requestIdleCallback' in window ? requestIdleCallback(fn, { timeout: 2000 }) : setTimeout(fn, 200));
+  if (document.readyState === 'complete') correr();
+  else window.addEventListener('load', correr, { once: true });
+}
+
+function alAcercarse(el, fn, margen) {
+  if (!el) return;
+  if (!('IntersectionObserver' in window)) { fn(); return; }
+  new IntersectionObserver((entradas, obs) => {
+    if (entradas.some(e => e.isIntersecting)) { obs.disconnect(); fn(); }
+  }, { rootMargin: `${margen}px` }).observe(el);
+}
+
+// Un 429 o un 500 no deben pintarse ni quedar guardados como si fueran datos.
+async function pedirJson(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${url} respondio ${res.status}`);
+  return res.json();
+}
+
 const STATUS_LABELS = {
   real: 'Estación: En línea',
   estimado: 'Estación sin señal — mostrando estimado',
@@ -148,10 +193,11 @@ function getCondition(data, fecha) {
   const h = dt.getHours();
   const isNight  = h < 6 || h > 19;
   const hasRain  = parseFloat(data.lluvia_hora) > 0;
-  const isCloudy = parseFloat(data.radiacion_solar) < 200 && !isNight;
+  const sol = parseFloat(data.radiacion_solar);
 
   if (hasRain)  return { text:'Lluvia',            icon:'/static/img/mapa-estaciones/icon-rain.svg',  fx:'rainy' };
   if (isNight)  return { text:'Noche',             icon:'/static/img/mapa-estaciones/icon-night.svg', fx:'night' };
-  if (isCloudy) return { text:'Nublado',           icon:'/static/img/mapa-estaciones/icon-cloudy.svg',fx:'cloudy'};
+  if (isNaN(sol)) return { text:'Sin dato',        icon:'/static/img/mapa-estaciones/icon-cloudy.svg',fx:'cloudy'};
+  if (sol < 200) return { text:'Nublado',          icon:'/static/img/mapa-estaciones/icon-cloudy.svg',fx:'cloudy'};
   return           { text:'Soleado',            icon:'/static/img/mapa-estaciones/icon-sun.svg',   fx:'sunny' };
 }
