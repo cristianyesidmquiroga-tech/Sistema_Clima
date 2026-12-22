@@ -17,12 +17,15 @@ import sys
 import time
 import argparse
 import requests
+from redis.exceptions import RedisError
 from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import create_app
-from app.cuota_wu import ConsultaNegada, LlaveLimitada, SinCuota, llave_limitada, sin_llave, tomar
+from app.cuota_wu import (
+    ConsultaNegada, LlaveLimitada, SinCuota, cliente_redis, llave_limitada, sin_llave, tomar,
+)
 from app.models.models import HistorialEstacion, guardar_historial_estacion
 
 WU_API_KEY = os.environ.get("WU_API_KEY", "")
@@ -30,7 +33,8 @@ WU_HISTORY_URL = "https://api.weather.com/v2/pws/history/hourly"
 
 ESTACIONES_DEFAULT = ["IGUAVA3", "IBARBO1", "IBARBO2", "IVLEZ2", "IVLEZ7", "IPUENT49"]
 
-PAUSA_ENTRE_LLAMADAS = 1.2  # segundos, para no saturar la API de WU
+PAUSA = 2.5  # segundos: WU admite 30 consultas por minuto
+VACIOS = "wu:historial:vacios"  # dias que WU ya dijo no tener, para no gastar la cuota otra vez en ellos
 
 
 def hoy_colombia(ahora_utc=None):
@@ -46,6 +50,24 @@ def dia_ya_guardado(station_id, fecha):
         HistorialEstacion.timestamp < fin,
     ).first()
     return existe is not None
+
+
+def dias_vacios():
+    redis = cliente_redis()
+    try:
+        return {v.decode() for v in redis.smembers(VACIOS)} if redis else set()
+    except RedisError as e:
+        print(f"[Backfill] No pude leer los dias vacios: {e}")
+        return set()
+
+
+def recordar_vacio(station_id, fecha):
+    redis = cliente_redis()
+    try:
+        if redis:
+            redis.sadd(VACIOS, f"{station_id}/{fecha}")
+    except RedisError as e:
+        print(f"[Backfill] No pude recordar el dia vacio: {e}")
 
 
 def traer_dia(station_id, fecha):
@@ -97,6 +119,7 @@ def main():
     app = create_app()
     with app.app_context():
         total_filas = 0
+        vacios = dias_vacios()
         for station_id in estaciones:
             print(f"\n=== {station_id}: backfill de {args.dias} dias ===")
             dias_con_datos = 0
@@ -104,7 +127,7 @@ def main():
             for offset in range(args.dias):
                 fecha = hoy - timedelta(days=offset)
 
-                if dia_ya_guardado(station_id, fecha):
+                if f"{station_id}/{fecha}" in vacios or dia_ya_guardado(station_id, fecha):
                     dias_saltados += 1
                     continue
 
@@ -113,12 +136,15 @@ def main():
                 except ConsultaNegada as e:
                     print(f"[Backfill] Se detiene ({e}). Al correrlo de nuevo sigue donde quedo.")
                     return
+                # Un dia reciente vacio puede llenarse despues; de esos se encarga el otro proceso.
+                if filas == 0 and offset > 7:
+                    recordar_vacio(station_id, fecha)
                 if filas:
                     dias_con_datos += 1
                     total_filas += filas
                     print(f"  {fecha}: {filas} horas guardadas")
 
-                time.sleep(PAUSA_ENTRE_LLAMADAS)
+                time.sleep(PAUSA)
 
             print(f"--- {station_id}: {dias_con_datos} dias con datos nuevos, "
                   f"{dias_saltados} dias ya estaban guardados ---")

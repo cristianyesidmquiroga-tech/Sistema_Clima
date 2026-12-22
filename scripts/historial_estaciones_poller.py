@@ -18,12 +18,11 @@ from scripts.latido import dormir
 from app import create_app
 from app.cuota_wu import ConsultaNegada, sin_llave
 from app.models.models import db
-from scripts.backfill_historial_wu import ESTACIONES_DEFAULT, hoy_colombia, traer_dia
+from scripts.backfill_historial_wu import ESTACIONES_DEFAULT, PAUSA, hoy_colombia, traer_dia
 
 # Con menos de una hora, refrescar el dia de hoy se come la cuota y los huecos nunca se llenan.
 POLL_INTERVAL = max(3600, int(os.environ.get("HISTORIAL_POLL_INTERVAL", "3600")))
 VENTANA_DIAS = int(os.environ.get("HISTORIAL_VENTANA_DIAS", "8"))
-PAUSA = 2.5  # WU admite 30 consultas por minuto
 
 
 def pendientes(hoy, ventana_dias, estaciones, cerrados):

@@ -103,3 +103,19 @@ def test_un_zip_ilegible_no_se_toca(carpetas, monkeypatch):
 
 def test_se_buscan_capturas_de_hasta_cuatro_horas_atras():
     assert len(capturas._horas_gibs_candidatas()) >= 23
+
+
+def test_con_el_disco_lleno_la_captura_del_dia_no_se_dana(carpetas, monkeypatch):
+    fotos, _ = carpetas
+    guardada = fotos / 'geocolor_2026-07-09.png'
+    guardada.write_bytes(b'buena')
+    monkeypatch.setattr(capturas, 'latir', lambda: None)
+    monkeypatch.setattr(capturas.requests, 'get', lambda *a, **k: SimpleNamespace(status_code=200, content=b'x' * 3000))
+
+    def disco_lleno(*a):
+        raise OSError('No space left on device')
+    monkeypatch.setattr(capturas.os, 'replace', disco_lleno)
+    cfg = {'layer': 'x', 'tileMatrixSet': 'y', 'zoom': 7, 'row': 1, 'col': 1}
+    capturas._capturar_capa('geocolor', cfg, date(2026, 7, 9))
+    assert guardada.read_bytes() == b'buena'
+    assert not list(fotos.glob('*.tmp'))

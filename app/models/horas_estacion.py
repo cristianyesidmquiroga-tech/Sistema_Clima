@@ -3,10 +3,10 @@ from datetime import datetime, timedelta
 from sqlalchemy.sql import func
 
 from app.models.models import (
-    MINUTOS_CAMBIO_DE_DIA, HistorialEstacion, Lectura, db, inicio_hoy_colombia_utc, lluvia_del_dia,
+    ESTACION_PROPIA, MINUTOS_CAMBIO_DE_DIA, HistorialEstacion, Lectura, aplicar_compensacion_termica,
+    corregir_humedad_por_temp, db, inicio_hoy_colombia_utc, lluvia_del_dia,
 )
 
-ESTACION_PROPIA = "IGUAVA3"
 COLOMBIA = timedelta(hours=-5)
 # Con pocas lecturas (una caida a mitad de hora) la fila completa de WU describe mejor la hora.
 LECTURAS_MINIMAS = 10
@@ -54,6 +54,22 @@ def _horas_propias(desde):
     }
 
 
+def _corregir_sol(valores):
+    """WU guarda el sensor crudo, que se recalienta al sol. La maxima se corrige igual que las
+    lecturas; promedio y minima solo se bajan hasta ella, porque no se sabe cuanto sol hubo antes."""
+    cruda = valores['temp_max']
+    tope = aplicar_compensacion_termica(cruda, valores['radiacion_solar_max'], valores['viento_avg'])
+    if tope is None or tope == cruda:
+        return
+    piso_humedad = corregir_humedad_por_temp(valores['humedad_min'], cruda, tope)
+    for campo in ('temp_avg', 'temp_max', 'temp_min'):
+        if valores[campo] is not None:
+            valores[campo] = min(valores[campo], tope)
+    for campo in ('humedad_avg', 'humedad_max', 'humedad_min'):
+        if valores[campo] is not None and piso_humedad is not None:
+            valores[campo] = max(valores[campo], piso_humedad)
+
+
 def _horas_wu(station_id, desde):
     """hora -> (momento, valores). WU tambien entrega la lluvia acumulada desde medianoche."""
     filas = HistorialEstacion.query.filter(
@@ -66,6 +82,8 @@ def _horas_wu(station_id, desde):
         valores = {c: getattr(f, c) for c in CAMPOS}
         if f.timestamp - inicio_hoy_colombia_utc(f.timestamp) < timedelta(minutes=MINUTOS_CAMBIO_DE_DIA):
             valores['lluvia_mm'] = None
+        if station_id == ESTACION_PROPIA:
+            _corregir_sol(valores)
         horas[_hora(f.timestamp)] = (f.timestamp, valores)
     return horas
 

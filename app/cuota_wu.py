@@ -15,7 +15,7 @@ def disponibles(cuota, segundos_del_dia):
     return math.floor(cuota * segundos_del_dia / DIA) + 1
 
 
-def _cliente():
+def cliente_redis():
     url = os.environ.get("REDIS_URL")
     if not url:
         return None
@@ -45,7 +45,7 @@ def sin_llave(error):
 
 def tomar(consumidor, ahora=None, cliente=None, cantidad=1):
     ahora = ahora or datetime.now(timezone.utc)
-    cliente = cliente if cliente is not None else _cliente()
+    cliente = cliente if cliente is not None else cliente_redis()
     if cliente is None:
         return True
     clave = f"wu:{consumidor}:{ahora:%Y-%m-%d}"
@@ -54,7 +54,8 @@ def tomar(consumidor, ahora=None, cliente=None, cantidad=1):
         usadas = cliente.incr(clave, cantidad)
         if usadas == cantidad:
             cliente.expire(clave, 2 * DIA)
-        if usadas > disponibles(CUOTAS[consumidor], segundos):
+        # La primera tanda del dia pasa aunque la cuota de esa hora aun no alcance para todas.
+        if usadas > max(disponibles(CUOTAS[consumidor], segundos), cantidad):
             cliente.decr(clave, cantidad)
             return False
     except (redis.RedisError, OSError) as e:

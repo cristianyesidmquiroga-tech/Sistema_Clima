@@ -100,8 +100,17 @@ def _capturar_capa(nombre_capa, cfg, fecha):
     os.makedirs(DIR_CAPTURAS, exist_ok=True)
     nombre_archivo = f"{nombre_capa}_{fecha.isoformat()}.png"
     ruta_absoluta = os.path.join(DIR_CAPTURAS, nombre_archivo)
-    with open(ruta_absoluta, "wb") as f:
-        f.write(contenido)
+    # Aparte y luego se cambia: con el disco lleno no se dana la captura que ya estaba.
+    ruta_temporal = f"{ruta_absoluta}.tmp"
+    try:
+        with open(ruta_temporal, "wb") as f:
+            f.write(contenido)
+        os.replace(ruta_temporal, ruta_absoluta)
+    except OSError as e:
+        if os.path.exists(ruta_temporal):
+            os.remove(ruta_temporal)
+        print(f"[CapturasMapas] {nombre_capa}: no se pudo guardar: {e}")
+        return
     ruta_relativa = f"/static/img/reporte-velez/capturas/{nombre_archivo}"
     guardar_captura_mapa(MAPA, nombre_capa, fecha, ruta_relativa)
     print(f"[CapturasMapas] {nombre_capa}: guardada {ruta_relativa}")

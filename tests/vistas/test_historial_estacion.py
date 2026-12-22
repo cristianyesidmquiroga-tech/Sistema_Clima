@@ -148,3 +148,17 @@ def test_la_semana_sale_de_las_lecturas_propias(client, sesion, monkeypatch):
     semana = client.get('/api/estacion/IGUAVA3/semana').get_json()
     assert semana['extremos']['temperatura']['max']['valor'] == 25
     assert semana['extremos']['lluvia']['total'] == 3
+
+
+def test_el_calor_del_sensor_al_sol_se_corrige_en_las_horas_de_wu(client, sesion, monkeypatch):
+    wu(12, 0, temp_avg=30.6, temp_max=30.8, temp_min=21, humedad_avg=45, humedad_max=80, humedad_min=44,
+       radiacion_solar_max=1453, viento_avg=1.6)
+    hora, = pedir(client, monkeypatch)
+    assert (hora['temp_max'], hora['temp_avg'], hora['temp_min']) == (22.8, 22.8, 21)
+    assert hora['humedad_min'] > 65 and hora['humedad_max'] == 80
+
+
+def test_las_otras_estaciones_se_muestran_como_las_entrega_wu(client, sesion, monkeypatch):
+    wu(12, 0, 'IVLEZ2', temp_avg=30, temp_max=31, radiacion_solar_max=1453, viento_avg=1)
+    hora, = pedir(client, monkeypatch, 'IVLEZ2')
+    assert (hora['temp_avg'], hora['temp_max']) == (30, 31)

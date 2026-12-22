@@ -46,6 +46,11 @@ function alinearPorHora(raw) {
       const vals = bucket.map(d => parseFloat(d[f])).filter(v => !isNaN(v));
       if (vals.length) res[f] = moda(vals);
     });
+    // Sin estos dos, toda hora pasada del dia salia con sol.
+    const lluvias = bucket.map(d => parseFloat(d.lluvia_hora)).filter(v => !isNaN(v));
+    if (lluvias.length) res.lluvia_hora = Math.max(...lluvias);
+    const soles = bucket.map(d => parseFloat(d.radiacion_solar)).filter(v => !isNaN(v));
+    if (soles.length) res.radiacion_solar = soles.reduce((a, b) => a + b, 0) / soles.length;
     return res;
   });
   // Rellenar horas pasadas sin datos copiando el ultimo valor conocido
@@ -130,7 +135,7 @@ function renderColumnCards(container, aligned, getValue, getLabel, getForecast) 
     if (d || isNow) {
       col.innerHTML = `
         <div class="gw-wind-speed${isEstimado ? ' estimated' : ''}">${isEstimado ? '~' : ''}${getValue(d, isNow)}</div>
-        <div class="gw-wind-arrow">${d ? getLabel(d, isNow) : '--'}</div>
+        <div class="gw-wind-arrow">${d || lastRawData ? getLabel(d, isNow) : '--'}</div>
         <div class="gw-wind-time">${hourLabel}</div>
       `;
     } else if (pronostico) {
@@ -195,8 +200,10 @@ function renderMainChart() {
     const { hourly, omLookup } = obtenerOMLookup();
     const hours = getDisplayHours();
     const arrows = windContainer.querySelectorAll('.gw-wind-arrow');
-    aligned.forEach((d, i) => {
-      if (!arrows[i]) return;
+    aligned.forEach((columna, i) => {
+      if (!arrows[i] || arrows[i].textContent.trim() !== '↓') return;
+      const esAhora = arrows[i].parentElement.classList.contains('today');
+      const d = columna || (esAhora ? lastRawData : null);
       if (d) {
         arrows[i].style.transform = `rotate(${parseFloat(d.direccion_viento) || 0}deg)`;
       } else if (hourly) {
@@ -227,7 +234,6 @@ function renderForecastCards() {
   }
 
   const { hourly, omLookup } = obtenerOMLookup();
-  const ultimoReal = estacionAlineados.filter(d => d && !d.estimado).pop() || null;
   const scrollPrev = els.forecastRow.scrollLeft;
   els.forecastRow.innerHTML = '';
 
@@ -250,10 +256,8 @@ function renderForecastCards() {
       const d = estacionAlineados[i];
       if (d.temp_exterior !== undefined) temp = convertTemp(d.temp_exterior);
       esEstimado = d.estimado;
-      if (ultimoReal) {
-        const c = getCondition(ultimoReal, new Date(h));
-        cond = {t: c.text, i: c.icon};
-      }
+      const c = getCondition(d, new Date(h));
+      cond = {t: c.text, i: c.icon};
     } else if (omLookup[key] !== undefined) {
       const idx = omLookup[key];
       temp = convertTemp(hourly.temperature_2m[idx]);

@@ -142,3 +142,27 @@ def test_el_backfill_no_salta_el_dia_siguiente(client, sesion):
     db.session.commit()
     assert backfill.dia_ya_guardado('IVLEZ2', AYER)
     assert not backfill.dia_ya_guardado('IVLEZ2', HOY)
+
+
+def test_el_backfill_no_repite_los_dias_que_wu_no_tiene(client, sesion, app, monkeypatch):
+    vacios, pedidos = set(), []
+    redis = SimpleNamespace(smembers=lambda c: {v.encode() for v in vacios}, sadd=lambda c, v: vacios.add(v))
+
+    def traer(estacion, fecha):
+        if len(pedidos) == 12:
+            raise SinCuota('sin cuota')
+        pedidos.append((estacion, fecha))
+        return 0
+
+    monkeypatch.setattr(backfill, 'WU_API_KEY', 'x')
+    monkeypatch.setattr(backfill, 'create_app', lambda: app)
+    monkeypatch.setattr(backfill, 'cliente_redis', lambda: redis)
+    monkeypatch.setattr(backfill, 'traer_dia', traer)
+    monkeypatch.setattr(backfill.time, 'sleep', lambda s: None)
+    monkeypatch.setattr(backfill.sys, 'argv', ['backfill', '--dias', '11', '--estaciones', 'IGUAVA3,IVLEZ2'])
+    backfill.main()
+    assert len(vacios) == 3
+    del pedidos[:]
+    backfill.main()
+    assert [e for e, _ in pedidos].count('IGUAVA3') == 8
+    assert [e for e, _ in pedidos].count('IVLEZ2') == 4

@@ -36,7 +36,7 @@ test('el globo dice cuando la estacion no reporta', () => {
 
 // Leaflet de mentira: guarda lo que se le pide y permite disparar los eventos.
 function leaflet() {
-  const visto = { marcas: [], tejas: [], limites: 0 };
+  const visto = { marcas: [], tejas: [], limites: 0, arrastres: [] };
   const conEventos = base => ({
     oyentes: {},
     on(tipo, fn) { this.oyentes[tipo] = fn; return this; },
@@ -55,9 +55,11 @@ function leaflet() {
     geoJSON: () => { visto.limites++; return conEventos(); },
     divIcon: opciones => opciones,
     marker: (punto) => {
+      const globo = { options: { autoPan: true }, update() { visto.arrastres.push(this.options.autoPan); } };
       const marca = conEventos({
         punto, iconos: [], bindPopup() { return this; }, setIcon(i) { this.iconos.push(i); },
-        setLatLng(p) { this.punto = p; }, isPopupOpen: () => false,
+        setLatLng(p) { this.punto = p; visto.arrastres.push(globo.options.autoPan); },
+        isPopupOpen: () => true, getPopup: () => globo,
       });
       visto.marcas.push(marca);
       return marca;
@@ -153,4 +155,13 @@ test('dos pedidos a la vez salen como uno solo', async () => {
   const { ctx } = conMapa(() => { pedidos++; return bien([ESTACION]); });
   await Promise.all([ctx.fetchMapaLluvias(), ctx.fetchMapaLluvias()]);
   assert.equal(pedidos, 1);
+});
+
+test('actualizar el globo abierto no arrastra el mapa y tocarlo si lo acomoda', async () => {
+  const { ctx, visto } = conMapa(() => bien([ESTACION]));
+  ctx.initRainMap();
+  await espera();
+  await ctx.fetchMapaLluvias();
+  assert.deepEqual(visto.arrastres, [false, false, false, false]);
+  assert.equal(visto.marcas[0].getPopup().options.autoPan, true);
 });

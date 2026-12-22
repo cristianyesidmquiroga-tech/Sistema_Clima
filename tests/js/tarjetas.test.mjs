@@ -58,3 +58,29 @@ test('sin historial ni lectura no se pintan tarjetas vacias', async () => {
   await ctx.fetchHistory();
   assert.equal(tarjetas.hijos.length, 0);
 });
+
+test('una hora pasada guarda si llovio y cuanto sol hubo', () => {
+  const { ctx } = preparar({ historial: [] });
+  const hace = min => new Date(Date.now() - min * 60000).toISOString();
+  const horas = ctx.alinearPorHora([
+    { ...LECTURA, timestamp: hace(0), lluvia_hora: 0, radiacion_solar: 100 },
+    { ...LECTURA, timestamp: hace(0), lluvia_hora: 3, radiacion_solar: 300 },
+  ]);
+  const actual = horas.find(h => h && !h.estimado);
+  assert.equal(actual.lluvia_hora, 3);
+  assert.equal(actual.radiacion_solar, 200);
+});
+
+test('con la estacion callada las horas sin dato no giran como flechas', () => {
+  const { ctx, tarjetas } = preparar({ historial: [] });
+  const flechas = Array.from({ length: 16 }, (_, i) => ({
+    textContent: i < 6 ? '--' : '↓', style: {},
+    parentElement: { classList: { contains: c => c === 'today' && i === 6 } },
+  }));
+  tarjetas.querySelectorAll = () => flechas;
+  vm.runInContext(`currentTab = 'wind'; forecastOMData = ${JSON.stringify(pronostico())}; lastRawData = { velocidad_viento: 4, direccion_viento: 140 }`, ctx);
+  ctx.renderMainChart();
+  assert.ok(flechas.slice(0, 6).every(f => f.style.transform === undefined));
+  assert.equal(flechas[6].style.transform, 'rotate(140deg)');
+  assert.equal(flechas[7].style.transform, 'rotate(90deg)');
+});

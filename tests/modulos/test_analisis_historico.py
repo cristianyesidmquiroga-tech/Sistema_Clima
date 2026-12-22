@@ -7,7 +7,7 @@ from sqlalchemy import inspect, text
 
 import app.models.models as modelos
 from app.models.models import (
-    Lectura, db, lluvia_desde, obtener_analisis_historico, obtener_datos_por_fecha, obtener_resumen_semana,
+    HistorialEstacion, Lectura, db, lluvia_desde, obtener_analisis_historico, obtener_datos_por_fecha, obtener_resumen_semana,
     obtener_stats_dia,
 )
 
@@ -120,3 +120,30 @@ def test_la_comparacion_de_semanas_usa_la_suma(client, sesion):
     lectura(lunes, temp_exterior=20, lluvia_dia=20)
     db.session.commit()
     assert 'La semana pasada llovió más que esta semana.' in client.get('/api/stats/comparative').get_json()['analisis']
+
+
+def test_la_lluvia_de_una_caida_se_cuenta_con_lo_que_guardo_wu(client, sesion, monkeypatch):
+    class Reloj(datetime):
+        @classmethod
+        def utcnow(cls):
+            return datetime(2026, 11, 12, 15)
+
+    lectura(datetime(2026, 11, 10, 22), temp_exterior=20, lluvia_dia=0)
+    for hora, acumulado in ((0, 10), (1, 25), (3, 30)):
+        db.session.add(HistorialEstacion(
+            station_id='IGUAVA3', timestamp=datetime(2026, 11, 11, hora, 59), lluvia_mm=acumulado))
+    db.session.add(HistorialEstacion(station_id='IVLEZ2', timestamp=datetime(2026, 11, 11, 3, 59), lluvia_mm=99))
+    lectura(datetime(2026, 11, 11, 11), temp_exterior=18, lluvia_dia=0)
+    db.session.commit()
+    monkeypatch.setattr(modelos, 'datetime', Reloj)
+    assert obtener_resumen_semana()['lluvia_semana'] == 30
+    assert obtener_datos_por_fecha('2026-11-10')['lluvia_total'] == 30
+    assert [(f['fecha'], f['lluvia']) for f in obtener_analisis_historico('dias')] == [('2026-11-11', 0), ('2026-11-10', 30)]
+    assert obtener_analisis_historico('semanas')[0]['lluvia'] == 30
+
+
+def test_el_historial_de_wu_anterior_a_la_estacion_no_agrega_periodos(client, sesion):
+    db.session.add(HistorialEstacion(station_id='IGUAVA3', timestamp=datetime(2024, 3, 1, 15), lluvia_mm=8))
+    lectura(datetime(2026, 11, 10, 15), temp_exterior=20, lluvia_dia=2)
+    db.session.commit()
+    assert [(f['fecha'], f['lluvia']) for f in obtener_analisis_historico('años')] == [('2026', 2)]

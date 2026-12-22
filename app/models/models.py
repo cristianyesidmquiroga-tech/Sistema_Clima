@@ -1,6 +1,6 @@
 import math
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import text
+from sqlalchemy import cast, null, text
 from sqlalchemy.sql import func
 from sqlalchemy.orm import validates
 from datetime import datetime, timedelta
@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 db = SQLAlchemy()
 
 COLOMBIA = 'America/Bogota'
+ESTACION_PROPIA = 'IGUAVA3'
 
 
 # Los timestamps se guardan en UTC sin zona; los dias se cuentan en hora de Colombia.
@@ -26,10 +27,10 @@ def inicio_hoy_colombia_utc(ahora_utc=None):
 MINUTOS_CAMBIO_DE_DIA = 10
 
 
-def lluvia_del_dia():
-    local = _hora_colombia(Lectura.timestamp)
+def lluvia_del_dia(momento=None, acumulado=None):
+    local = _hora_colombia(Lectura.timestamp if momento is None else momento)
     mismo_dia = func.date_trunc('day', local - timedelta(minutes=MINUTOS_CAMBIO_DE_DIA)) == func.date_trunc('day', local)
-    return func.max(Lectura.lluvia_dia).filter(mismo_dia)
+    return func.max(Lectura.lluvia_dia if acumulado is None else acumulado).filter(mismo_dia)
 
 
 # ─── MODELOS (tablas) ──────────────────────────────────────────
@@ -383,7 +384,6 @@ def obtener_stats_dia():
         func.min(Lectura.humedad_exterior).label('hum_min'),
         func.max(Lectura.velocidad_viento).label('viento_max'),
         func.max(Lectura.rafaga_viento).label('rafaga_max'),
-        lluvia_del_dia().filter(Lectura.timestamp >= inicio_hoy_colombia_utc()).label('lluvia_total'),
         func.max(Lectura.uv_index).label('uv_max')
     ).filter(Lectura.timestamp >= limite).first()
 
@@ -395,7 +395,7 @@ def obtener_stats_dia():
             'hum_min': stats.hum_min,
             'viento_max': stats.viento_max,
             'rafaga_max': stats.rafaga_max,
-            'lluvia_total': stats.lluvia_total,
+            'lluvia_total': lluvia_desde(inicio_hoy_colombia_utc()),
             'uv_max': stats.uv_max
         }
     return {}
@@ -455,15 +455,34 @@ def obtener_velocidad_viento_promedio_reciente(minutos=15):
     return db.session.query(func.avg(Lectura.velocidad_viento)).filter(Lectura.timestamp >= limite).scalar()
 
 
-def lluvia_desde(limite):
+def _momentos_propios(desde, hasta=None):
+    """Lecturas de la estacion propia mas las horas que WU guardo de ella: si el
+    servidor estuvo caido, la lluvia de ese rato solo quedo en el historial."""
+    propias = db.session.query(
+        Lectura.timestamp.label('momento'), Lectura.temp_exterior.label('temp'),
+        Lectura.lluvia_dia.label('lluvia'), Lectura.id.label('lectura'))
+    de_wu = db.session.query(
+        HistorialEstacion.timestamp, cast(null(), db.Float), HistorialEstacion.lluvia_mm, cast(null(), db.Integer),
+    ).filter(HistorialEstacion.station_id == ESTACION_PROPIA)
+    if desde is not None:
+        propias = propias.filter(Lectura.timestamp >= desde)
+        de_wu = de_wu.filter(HistorialEstacion.timestamp >= desde)
+    if hasta is not None:
+        propias = propias.filter(Lectura.timestamp < hasta)
+        de_wu = de_wu.filter(HistorialEstacion.timestamp < hasta)
+    return propias.union_all(de_wu).subquery().c
+
+
+def lluvia_desde(limite, hasta=None):
     """Lluvia caida desde `limite`. Al primer dia se le resta lo que ya llevaba,
     para que dos periodos seguidos no cuenten la misma lluvia. None si no hay dato."""
-    dia = func.date_trunc('day', _hora_colombia(Lectura.timestamp)).label('dia')
+    m = _momentos_propios(inicio_hoy_colombia_utc(limite), hasta)
+    dia = func.date_trunc('day', _hora_colombia(m.momento)).label('dia')
     filas = db.session.query(
         dia,
-        lluvia_del_dia().label('total'),
-        lluvia_del_dia().filter(Lectura.timestamp < limite).label('antes'),
-    ).filter(Lectura.timestamp >= inicio_hoy_colombia_utc(limite)).group_by(dia).all()
+        lluvia_del_dia(m.momento, m.lluvia).label('total'),
+        lluvia_del_dia(m.momento, m.lluvia).filter(m.momento < limite).label('antes'),
+    ).group_by(dia).all()
     dias = [max(f.total - (f.antes or 0), 0) for f in filas if f.total is not None]
     return round(sum(dias), 1) if dias else None
 
@@ -486,7 +505,6 @@ def obtener_datos_por_fecha(fecha_str):
         func.min(Lectura.humedad_exterior).label('hum_min'),
         func.max(Lectura.velocidad_viento).label('viento_max'),
         func.max(Lectura.rafaga_viento).label('rafaga_max'),
-        lluvia_del_dia().label('lluvia_total'),
         func.max(Lectura.uv_index).label('uv_max'),
     ).filter(Lectura.timestamp >= inicio, Lectura.timestamp < fin).first()
 
@@ -505,7 +523,7 @@ def obtener_datos_por_fecha(fecha_str):
         "hum_min": stats.hum_min,
         "viento_max": stats.viento_max,
         "rafaga_max": stats.rafaga_max,
-        "lluvia_total": stats.lluvia_total,
+        "lluvia_total": lluvia_desde(inicio, fin),
         "uv_max": stats.uv_max,
     }
 
@@ -559,26 +577,27 @@ def obtener_analisis_historico(tipo="dias"):
     formato, cuantos, dias = PERIODOS_ANALISIS[tipo]
     try:
         # Primero por dia: lluvia_dia es un acumulado diario, asi que un mes es la suma de sus dias.
-        dia = func.date_trunc('day', _hora_colombia(Lectura.timestamp)).label('dia')
+        primera, ultima = db.session.query(func.min(Lectura.timestamp), func.max(Lectura.timestamp)).one()
+        if ultima is None:
+            return []
+        # El historial de WU puede empezar anos antes que la estacion: se cuenta desde la primera lectura.
+        desde = max(primera, ultima - timedelta(days=dias)) if dias else primera
+        m = _momentos_propios(desde)
+        dia = func.date_trunc('day', _hora_colombia(m.momento)).label('dia')
         por_dia = db.session.query(
             dia,
-            func.sum(Lectura.temp_exterior).label('temp_suma'),
-            func.count(Lectura.temp_exterior).label('temp_cuantas'),
-            lluvia_del_dia().label('lluvia'),
-        )
-        if dias:
-            ultima = db.session.query(func.max(Lectura.timestamp)).scalar()
-            if ultima is None:
-                return []
-            por_dia = por_dia.filter(Lectura.timestamp >= ultima - timedelta(days=dias))
-        por_dia = por_dia.group_by(dia).subquery()
+            func.sum(m.temp).label('temp_suma'),
+            func.count(m.temp).label('temp_cuantas'),
+            func.count(m.lectura).label('lecturas'),
+            lluvia_del_dia(m.momento, m.lluvia).label('lluvia'),
+        ).group_by(dia).subquery()
 
         fecha = func.to_char(por_dia.c.dia, formato).label('fecha')
         filas = db.session.query(
             fecha,
             (func.sum(por_dia.c.temp_suma) / func.nullif(func.sum(por_dia.c.temp_cuantas), 0)).label('temp_avg'),
             func.sum(por_dia.c.lluvia).label('lluvia'),
-        ).group_by(fecha).order_by(fecha.desc()).limit(cuantos).all()
+        ).group_by(fecha).having(func.sum(por_dia.c.lecturas) > 0).order_by(fecha.desc()).limit(cuantos).all()
 
         return [{
             "fecha": f.fecha,

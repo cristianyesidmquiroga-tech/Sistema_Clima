@@ -135,12 +135,16 @@ function pintarEstaciones() {
     const aspecto = `${est.nivel}/${parpadea}`;
     if (marca.aspecto !== aspecto) marca.setIcon(iconoEstacion(est.nivel, parpadea));
     marca.aspecto = aspecto;
+    // El globo abierto se actualiza sin que Leaflet arrastre el mapa de vuelta a la estacion.
+    const globo = marca.getPopup();
+    globo.options.autoPan = false;
     marca.setLatLng([est.lat, est.lon]);
     if (!marcas.has(est.id)) {
       marcas.set(est.id, marca);
       marca.addTo(capaEstaciones);
     }
-    if (marca.isPopupOpen()) marca.getPopup().update();
+    if (marca.isPopupOpen()) globo.update();
+    globo.options.autoPan = true;
     if (est.lluvia_rate > 0) calor.push([est.lat, est.lon, Math.min(est.lluvia_rate, HEATMAP_RATE_MAX)]);
   });
   if (capaCalor) capaCalor.setLatLngs(calor);

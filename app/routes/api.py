@@ -16,7 +16,7 @@ from app.models.models import (
     PERIODOS_ANALISIS, Lectura, db, guardar_lectura, obtener_ultima_lectura,
     obtener_historial, obtener_stats_dia, obtener_stats_agrupadas,
     obtener_analisis_historico, obtener_datos_por_fecha,
-    obtener_rafaga_maxima_reciente, obtener_velocidad_viento_promedio_reciente,
+    inicio_hoy_colombia_utc, obtener_rafaga_maxima_reciente, obtener_velocidad_viento_promedio_reciente,
     obtener_resumen_semana,
     obtener_noticias_hoy, crear_noticia, base_responde
 )
@@ -66,8 +66,9 @@ ESTACIONES_MAPA_LLUVIAS = [
 ]
 # 6 estaciones cada 30 min caben en la parte del mapa de la cuota diaria de WU.
 CACHE_MAPA_LLUVIAS_TTL = 1800
-# Si WU no responde se muestra el ultimo mapa bueno (de hasta una hora) y se reintenta pronto.
-CACHE_MAPA_REINTENTO_TTL = 300
+# La estacion que WU no alcanzo a responder conserva su ultimo dato (de hasta una hora) y se
+# vuelve a pedir pronto. Con menos de 10 min, una sola estacion caida se comeria la cuota.
+CACHE_MAPA_REINTENTO_TTL = 600
 MAPA_EDAD_MAXIMA = 3600
 TURNO_MAPA = 20
 
@@ -125,8 +126,9 @@ def _consultar_estacion_wu(station_id):
         timeout=5,
     )
     r.raise_for_status()
-    obs = (r.json().get("observations") or [None])[0]
-    return obs
+    if r.status_code == 204:
+        return None
+    return (r.json().get("observations") or [None])[0]
 
 
 # Un fallo tambien se recuerda ({}): si no, con Open-Meteo caido la portada tardaba 5 s cada vez.
@@ -233,11 +235,13 @@ def armar_lectura_actual():
             edad_min = None
 
     if edad_min is not None and edad_min > DATOS_DESACTUALIZADOS_MIN:
+        # Lluvia, sol y rafaga los dice solo la estacion: los de hace horas no son los de ahora.
+        datos.update(lluvia_hora=None, radiacion_solar=None, rafaga_viento=None)
+        if datetime.utcnow() - timedelta(minutes=edad_min) < inicio_hoy_colombia_utc():
+            datos["lluvia_dia"] = None
         estimado = obtener_estimado_open_meteo()
         if estimado:
             datos.update(estimado)
-            # Si llueve o no lo dice solo la estacion; el modelo marca lloviznas que no caen.
-            datos["lluvia_hora"] = None
             datos["fuente"] = "estimado"
             datos["ultimo_dato_real"] = timestamp
         else:
@@ -328,12 +332,13 @@ MAPA_SIN_DATOS = [_entrada_vacia(est) for est in ESTACIONES_MAPA_LLUVIAS]
 
 
 def _entrada_mapa(est):
+    """None si WU no respondio. Una estacion apagada si responde, solo que sin datos."""
     entrada = _entrada_vacia(est)
     try:
         obs = _consultar_estacion_wu(est["id"])
     except Exception as e:
         print(f"[MapaLluvias] Error consultando {est['id']}: {sin_llave(e)}")
-        obs = None
+        return None
     if obs:
         metric = obs.get("metric", {})
         lluvia_rate = metric.get("precipRate")
@@ -348,16 +353,33 @@ def _entrada_mapa(est):
             "viento": metric.get("windSpeed"),
             "obs_local": obs.get("obsTimeLocal"),
         })
-    return entrada, bool(obs)
+    return entrada
 
 
-def _consultar_mapa():
-    """Las 6 estaciones, o None si no hay cuota para todas o WU no respondio por ninguna."""
-    if not tomar("mapa", cantidad=len(ESTACIONES_MAPA_LLUVIAS)):
-        return None
-    with ThreadPoolExecutor(max_workers=len(ESTACIONES_MAPA_LLUVIAS)) as hilos:
-        resultados = list(hilos.map(_entrada_mapa, ESTACIONES_MAPA_LLUVIAS))
-    return [e for e, _ in resultados] if any(ok for _, ok in resultados) else None
+def _edad(guardadas, est):
+    momento, _ = guardadas.get(est["id"], (0, None))
+    return time.time() - momento
+
+
+def _consultar_mapa(guardadas):
+    """Pone al dia en `guardadas` (id -> hora y entrada) las estaciones vencidas. False si falto alguna."""
+    vencidas = [e for e in ESTACIONES_MAPA_LLUVIAS if _edad(guardadas, e) >= CACHE_MAPA_LLUVIAS_TTL]
+    if not vencidas:
+        return True
+    if not tomar("mapa", cantidad=len(vencidas)):
+        return False
+    ahora = time.time()
+    with ThreadPoolExecutor(max_workers=len(vencidas)) as hilos:
+        respuestas = list(hilos.map(_entrada_mapa, vencidas))
+    guardadas.update({e["id"]: (ahora, r) for e, r in zip(vencidas, respuestas) if r})
+    return all(respuestas)
+
+
+def _armar_mapa(guardadas):
+    return [
+        guardadas[e["id"]][1] if _edad(guardadas, e) < MAPA_EDAD_MAXIMA else _entrada_vacia(e)
+        for e in ESTACIONES_MAPA_LLUVIAS
+    ]
 
 
 def _mapa_de_otra_visita(esperar=time.sleep):
@@ -373,18 +395,15 @@ def _mapa_con_cache():
     entradas = cache.get('mapa_lluvias')
     if entradas is not None:
         return entradas
-    ultimo = cache.get('mapa_lluvias_ultimo')
-    # Consulta una sola visita; las demas usan el ultimo mapa bueno o esperan ese resultado.
+    guardadas = cache.get('mapa_lluvias_ultimo') or {}
+    # Consulta una sola visita; las demas usan el ultimo dato bueno o esperan ese resultado.
     if not cache.add('mapa_lluvias_turno', 1, timeout=TURNO_MAPA):
-        return ultimo or _mapa_de_otra_visita() or MAPA_SIN_DATOS
+        return _armar_mapa(guardadas) if guardadas else _mapa_de_otra_visita() or MAPA_SIN_DATOS
     try:
-        entradas = _consultar_mapa()
-        if entradas:
-            cache.set('mapa_lluvias_ultimo', entradas, timeout=MAPA_EDAD_MAXIMA)
-            cache.set('mapa_lluvias', entradas, timeout=CACHE_MAPA_LLUVIAS_TTL)
-        else:
-            entradas = ultimo or MAPA_SIN_DATOS
-            cache.set('mapa_lluvias', entradas, timeout=CACHE_MAPA_REINTENTO_TTL)
+        completo = _consultar_mapa(guardadas)
+        entradas = _armar_mapa(guardadas)
+        cache.set('mapa_lluvias_ultimo', guardadas, timeout=MAPA_EDAD_MAXIMA)
+        cache.set('mapa_lluvias', entradas, timeout=CACHE_MAPA_LLUVIAS_TTL if completo else CACHE_MAPA_REINTENTO_TTL)
         return entradas
     finally:
         cache.delete('mapa_lluvias_turno')

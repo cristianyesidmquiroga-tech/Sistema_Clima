@@ -193,10 +193,11 @@ function getCondition(data, fecha) {
   const h = dt.getHours();
   const isNight  = h < 6 || h > 19;
   const hasRain  = parseFloat(data.lluvia_hora) > 0;
-  const isCloudy = parseFloat(data.radiacion_solar) < 200 && !isNight;
+  const sol = parseFloat(data.radiacion_solar);
 
   if (hasRain)  return { text:'Lluvia',            icon:'/static/img/mapa-estaciones/icon-rain.svg',  fx:'rainy' };
   if (isNight)  return { text:'Noche',             icon:'/static/img/mapa-estaciones/icon-night.svg', fx:'night' };
-  if (isCloudy) return { text:'Nublado',           icon:'/static/img/mapa-estaciones/icon-cloudy.svg',fx:'cloudy'};
+  if (isNaN(sol)) return { text:'Sin dato',        icon:'/static/img/mapa-estaciones/icon-cloudy.svg',fx:'cloudy'};
+  if (sol < 200) return { text:'Nublado',          icon:'/static/img/mapa-estaciones/icon-cloudy.svg',fx:'cloudy'};
   return           { text:'Soleado',            icon:'/static/img/mapa-estaciones/icon-sun.svg',   fx:'sunny' };
 }

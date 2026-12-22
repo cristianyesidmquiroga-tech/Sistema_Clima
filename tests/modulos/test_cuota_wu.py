@@ -94,6 +94,7 @@ def test_el_poller_no_llama_a_wu_sin_cuota(monkeypatch):
 def test_una_ronda_se_aprueba_completa_o_no_se_aprueba():
     from app.cuota_wu import tomar
     redis = RedisFalso()
-    assert not tomar("mapa", datetime(2026, 11, 26, 0, 5, tzinfo=timezone.utc), redis, cantidad=6)
-    assert tomar("mapa", datetime(2026, 11, 26, 0, 30, tzinfo=timezone.utc), redis, cantidad=6)
+    assert tomar("mapa", datetime(2026, 11, 26, 0, 5, tzinfo=timezone.utc), redis, cantidad=6)
+    assert not tomar("mapa", datetime(2026, 11, 26, 0, 20, tzinfo=timezone.utc), redis, cantidad=6)
     assert list(redis.datos.values()) == [6]
+    assert tomar("mapa", datetime(2026, 11, 26, 0, 45, tzinfo=timezone.utc), redis, cantidad=6)
