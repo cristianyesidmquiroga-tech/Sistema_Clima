@@ -32,8 +32,6 @@ a:hover { text-decoration: underline; }
 }
 .gwsite-tab:hover { background: rgba(255,255,255,.35); text-decoration: none; }
 .gwsite-tab.activa { background: var(--paper); border-bottom-color: var(--verde); }
-.gwsite-nav-toggle { display: none; }
-
 @media (max-width: 720px) {
   .gwsite-nav .marca { font-size: 13.5px; padding: 12px 12px; }
   .gwsite-tab { padding: 12px 13px; font-size: 12.5px; }

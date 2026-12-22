@@ -1,32 +1,16 @@
 // dashboard/history.js — historial, grafica principal, pronostico y analisis
 
-let mainChart   = null;
 let historyData = [];
+// Las tarjetas muestran 6 horas pasadas y la actual; pedir el dia entero pesaba 4 veces mas.
+const HORAS_HISTORIAL = 7;
 let currentTab  = 'temp';
-
-// Un 429 o un 500 no deben pintarse ni quedar guardados como si fueran datos.
-async function pedirJson(url) {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`${url} respondio ${res.status}`);
-  return res.json();
-}
 
 async function fetchHistory() {
   try {
-    historyData = await pedirJson('/api/historial?horas=24');
+    historyData = await pedirJson(`/api/historial?horas=${HORAS_HISTORIAL}`);
     renderMainChart();
     renderForecastCards(); // actualizar pronostico con datos nuevos de estacion
   } catch { }
-}
-
-function getChartTextColor() {
-  const container = document.querySelector('.gw-container');
-  if (!container) return '#9aa0a6';
-  if (container.classList.contains('sky-sunny')) return '#0b3954';
-  if (container.classList.contains('sky-cloudy')) return '#2c3e50';
-  if (container.classList.contains('sky-rainy')) return '#aed6f1';
-  if (container.classList.contains('sky-night')) return '#d5d8dc';
-  return '#9aa0a6';
 }
 
 function moda(arr) {
@@ -126,7 +110,6 @@ function renderColumnCards(container, aligned, getValue, getLabel, getForecast) 
   const { hourly, omLookup } = getForecast ? obtenerOMLookup() : { hourly: null, omLookup: {} };
   const scrollPrev = container.scrollLeft;
   container.innerHTML = '';
-  container.style.display = 'flex';
   aligned.forEach((d, i) => {
     const h = hours[i];
     const hKey = `${h.getFullYear()}-${h.getMonth()}-${h.getDate()}-${h.getHours()}`;
@@ -170,16 +153,12 @@ function renderColumnCards(container, aligned, getValue, getLabel, getForecast) 
 
 function renderMainChart() {
   if (!historyData.length) return;
-  const canvas = document.getElementById('gwChart');
   const windContainer = document.getElementById('gwWindContainer');
-
-  if (mainChart) { mainChart.destroy(); mainChart = null; }
 
   const raw = [...historyData].reverse();
   const aligned = alinearPorHora(raw);
 
   if (currentTab === 'temp') {
-    canvas.style.display = 'none';
     const tempNow = lastRawData ? Math.round(convertTemp(lastRawData.temp_exterior)) + '°' : null;
     renderColumnCards(windContainer, aligned, (d, isNow) => {
       if (isNow && tempNow) return tempNow;
@@ -191,7 +170,6 @@ function renderMainChart() {
         label: tempIcon(hourly.temperature_2m[idx])
       }));
   } else if (currentTab === 'rain') {
-    canvas.style.display = 'none';
     const humNow = lastRawData ? Math.round(lastRawData.humedad_exterior) + '%' : null;
     renderColumnCards(windContainer, aligned, (d, isNow) => {
       if (isNow && humNow) return humNow;
@@ -203,7 +181,6 @@ function renderMainChart() {
         label: ICONO_HUMEDAD
       }));
   } else if (currentTab === 'wind') {
-    canvas.style.display = 'none';
     const windNow = lastRawData ? Math.round(lastRawData.velocidad_viento) + ' km/h' : null;
     renderColumnCards(windContainer, aligned, (d, isNow) => {
       if (isNow && windNow) return windNow;
@@ -248,16 +225,7 @@ function renderForecastCards() {
     estacionAlineados = alinearPorHora(raw);
   }
 
-  const hourly = forecastOMData?.hourly;
-  const omLookup = {};
-  if (hourly) {
-    for (let i = 0; i < hourly.time.length; i++) {
-      const dt = new Date(hourly.time[i]);
-      const key = `${dt.getFullYear()}-${dt.getMonth()}-${dt.getDate()}-${dt.getHours()}`;
-      omLookup[key] = i;
-    }
-  }
-
+  const { hourly, omLookup } = obtenerOMLookup();
   const ultimoReal = estacionAlineados.filter(d => d && !d.estimado).pop() || null;
   const scrollPrev = els.forecastRow.scrollLeft;
   els.forecastRow.innerHTML = '';
@@ -362,14 +330,14 @@ async function fetchAnalisisHistorico() {
   // Con clics rapidos en Dias/Meses gana el ultimo boton, no la respuesta que llegue de ultima.
   const pedido = ++pedidoHistorico;
   try {
-    const data = await pedirJson(`/api/analisis?tipo=${historyTipo}`);
+    const [data] = await Promise.all([pedirJson(`/api/analisis?tipo=${historyTipo}`), conChart()]);
     if (pedido !== pedidoHistorico) return;
     const ctx  = document.getElementById('gwHistoryChart').getContext('2d');
     if (historyChart) historyChart.destroy();
     if (!data.length) return;
 
     const labels  = data.map(d => d.fecha).reverse();
-    const temps   = data.map(d => convertTemp(d.temp_avg)).reverse();
+    const temps   = data.map(d => tempNumero(d.temp_avg)).reverse();
     const lluvias = data.map(d => d.lluvia).reverse();
 
     historyChart = new Chart(ctx, {

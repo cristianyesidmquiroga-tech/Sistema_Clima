@@ -192,14 +192,11 @@ def create_app():
         )
         response.headers['Content-Security-Policy'] = (
             "default-src 'self'; "
-            # 'unsafe-eval' es necesario porque el cargador de modulos Dojo
-            # (usado internamente por la ArcGIS API for JavaScript 3.x) lo
-            # requiere para funcionar; sin esto el mapa no carga.
-            "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://js.arcgis.com https://static.cloudflareinsights.com; "
-            "style-src 'self' 'unsafe-inline' https://js.arcgis.com https://fonts.googleapis.com; "
-            "font-src 'self' data: https://fonts.gstatic.com https://js.arcgis.com; "
-            "img-src 'self' data: https://*.tile.openstreetmap.org https://js.arcgis.com https://gibs.earthdata.nasa.gov; "
-            "connect-src 'self' https://js.arcgis.com https://api.open-meteo.com https://gibs.earthdata.nasa.gov https://cloudflareinsights.com; "
+            "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; "
+            "style-src 'self' 'unsafe-inline'; "
+            "font-src 'self' data:; "
+            "img-src 'self' data: https://tile.openstreetmap.org https://gibs.earthdata.nasa.gov; "
+            "connect-src 'self' https://api.open-meteo.com https://gibs.earthdata.nasa.gov https://cloudflareinsights.com; "
             "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
         )
         return response

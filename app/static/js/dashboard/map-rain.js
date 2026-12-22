@@ -9,191 +9,121 @@ const RAIN_COLORS = {
   muy_alto:   '#e53935',
 };
 
-// Mapa hecho con ArcGIS API for JavaScript 3.28 (la misma libreria que usa
-// SAB/IDIGER), con OpenStreetMapLayer como mapa base, para que se vea igual
-// que la referencia. Es mas pesada que Leaflet a proposito.
 let rainMap = null;
-let esriMods = null;   // referencias a las clases de ArcGIS ya cargadas
-let markersLayer = null;
-let heatLayer = null;
+let capaEstaciones = null;
+let capaCalor = null;
+let datosMapa = null;
 
-// Techo de intensidad para el heatmap, en mm/h (tasa actual, no acumulado
-// del dia). Interpolacion entre las 6 estaciones, no radar real.
+// Techo de intensidad de la mancha, en mm/h (tasa actual, no acumulado del
+// dia). Es una estimacion entre las 6 estaciones, no un radar real.
 const HEATMAP_RATE_MAX = 15;
 
 function initRainMap() {
   const mapEl = document.getElementById('gwRainMap');
-  if (!mapEl || typeof require === 'undefined') return;
+  if (!mapEl || rainMap) return;
 
-  require([
-    "esri/map", "esri/layers/OpenStreetMapLayer", "esri/layers/GraphicsLayer",
-    "esri/layers/WebTiledLayer", "esri/graphic", "esri/geometry/Point",
-    "esri/geometry/Polygon", "esri/SpatialReference", "esri/symbols/SimpleMarkerSymbol",
-    "esri/symbols/SimpleLineSymbol", "esri/symbols/SimpleFillSymbol", "esri/renderers/HeatmapRenderer",
-    "esri/InfoTemplate", "esri/Color", "dojo/domReady!"
-  ], function (Map, OpenStreetMapLayer, GraphicsLayer, WebTiledLayer, Graphic,
-               Point, Polygon, SpatialReference, SimpleMarkerSymbol, SimpleLineSymbol,
-               SimpleFillSymbol, HeatmapRenderer, InfoTemplate, Color) {
-    esriMods = { Graphic, Point, Polygon, SpatialReference, SimpleMarkerSymbol, SimpleLineSymbol, SimpleFillSymbol, HeatmapRenderer, InfoTemplate, Color, GraphicsLayer };
+  rainMap = L.map(mapEl, { center: [5.96, -73.68], zoom: 11, maxZoom: 12 });
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+  }).addTo(rainMap);
 
-    rainMap = new Map("gwRainMap", {
-      center: [-73.68, 5.96],  // ArcGIS usa [lon, lat], al reves que Leaflet
-      zoom: 11,
-      maxZoom: 12,
-      logo: false,
-    });
-    rainMap.addLayer(new OpenStreetMapLayer());
+  if (L.heatLayer) {
+    capaCalor = L.heatLayer([], {
+      radius: 30, blur: 25, max: HEATMAP_RATE_MAX, maxZoom: 0, minOpacity: 0.2,
+      gradient: { 0.2: '#0000ff', 0.6: '#ff00ff', 1: '#ff0000' },
+    }).addTo(rainMap);
+  }
+  capaEstaciones = L.layerGroup().addTo(rainMap);
+  pintarEstaciones();
+  cargarLimitesMunicipios(mapEl.dataset.limites);
 
-    cargarLimitesMunicipios();
-
-    markersLayer = new GraphicsLayer();
-    markersLayer.setInfoTemplate(new InfoTemplate("${nombre}", "${lluviaTxt}<br>${tempTxt}<br><em>Click en el triángulo para ver el historial</em>"));
-    markersLayer.on("click", function (evt) {
-      const attrs = evt.graphic.attributes;
-      if (attrs && attrs.stationId) openStationModal(attrs.stationId, attrs.nombre);
-    });
-
-    heatLayer = new GraphicsLayer();
-
-    function alMapaListo() {
-      rainMap.addLayer(heatLayer);
-      rainMap.addLayer(markersLayer);
-      // Un solo listener para toda la vida del mapa (zoom, pan y resize),
-      // no registrado de nuevo en cada loadSatelliteLayer().
-      rainMap.on("extent-change", actualizarVisibilidadSatelite);
-      capaSatelitePorDefectoSegunHora();
-      loadSatelliteLayer();
-      fetchMapaLluvias();
-    }
-    if (rainMap.loaded) alMapaListo();
-    else rainMap.on("load", alMapaListo);
-
-    const satSelect = document.getElementById('gwSatSelect');
-    if (satSelect) satSelect.addEventListener('change', loadSatelliteLayer);
-  });
+  capaSatelitePorDefectoSegunHora();
+  loadSatelliteLayer();
+  cadaCiertoTiempo(loadSatelliteLayer, 10 * 60000);
+  const satSelect = document.getElementById('gwSatSelect');
+  if (satSelect) satSelect.addEventListener('change', loadSatelliteLayer);
 }
 
-// ─── LIMITES DE MUNICIPIOS (Velez, Guavata, Barbosa, Puente Nacional) ──
-// Datos de OpenStreetMap (Nominatim), guardados en /static/data/municipios_region.geojson.
-function geojsonARings(geometry) {
-  if (geometry.type === 'Polygon') return geometry.coordinates;
-  if (geometry.type === 'MultiPolygon') return geometry.coordinates.reduce((acc, poly) => acc.concat(poly), []);
-  return [];
-}
-
-async function cargarLimitesMunicipios() {
-  if (!rainMap || !esriMods) return;
+// Contornos de OpenStreetMap de Velez, Guavata, Barbosa y Puente Nacional.
+async function cargarLimitesMunicipios(url) {
   try {
-    const res = await fetch('/static/data/municipios_region.geojson');
-    const geojson = await res.json();
-    const { Graphic, Polygon, SpatialReference, SimpleFillSymbol, SimpleLineSymbol, Color, GraphicsLayer } = esriMods;
-    const wgs84 = new SpatialReference({ wkid: 4326 });
-    const borde = new SimpleLineSymbol(SimpleLineSymbol.STYLE_SOLID, new Color('#1c1e22'), 2);
-    const simbolo = new SimpleFillSymbol(SimpleFillSymbol.STYLE_NULL, borde, null);
-
-    const boundariesLayer = new GraphicsLayer();
-    geojson.features.forEach(f => {
-      const rings = geojsonARings(f.geometry);
-      if (!rings.length) return;
-      const poly = new Polygon({ rings, spatialReference: wgs84 });
-      boundariesLayer.add(new Graphic(poly, simbolo));
-    });
-    // Se agrega justo arriba del basemap (indice 1) para quedar debajo de
-    // los triangulos y el heatmap sin importar el orden de las promesas.
-    rainMap.addLayer(boundariesLayer, 1);
+    const limites = await pedirJson(url);
+    L.geoJSON(limites, {
+      interactive: false,
+      style: { color: '#1c1e22', weight: 2, fill: false },
+    }).addTo(rainMap);
   } catch (e) {
     console.error('Error cargando limites de municipios', e);
   }
 }
 
-function crearSimboloTriangulo(color) {
-  const { SimpleMarkerSymbol, SimpleLineSymbol, Color } = esriMods;
-  return new SimpleMarkerSymbol(
-    SimpleMarkerSymbol.STYLE_TRIANGLE, 16,
-    new SimpleLineSymbol(SimpleLineSymbol.STYLE_SOLID, new Color('#1c1e22'), 1.5),
-    new Color(color)
-  );
-}
-
-// ─── PARPADEO DE ESTACIONES CON LLUVIA ACTIVA AHORA MISMO ─────
-let graficosParpadeando = [];
-let parpadeoIniciado = false;
-let parpadeoVisible = true;
-
-function iniciarParpadeoEstaciones() {
-  if (parpadeoIniciado) return;
-  parpadeoIniciado = true;
-  setInterval(() => {
-    parpadeoVisible = !parpadeoVisible;
-    graficosParpadeando.forEach(g => {
-      if (parpadeoVisible) g.show(); else g.hide();
-    });
-  }, 550);
-}
-
-// Cuanto se mantiene parpadeando una estacion despues de que su tasa de
-// lluvia vuelve a 0 (evita que el parpadeo se apague de golpe justo
-// cuando el chubasco esta perdiendo intensidad).
+// ─── ESTACIONES ───────────────────────────────────────────────
+// Una estacion sigue parpadeando un rato despues de que su tasa vuelve a 0,
+// para que no se apague de golpe cuando el chubasco pierde intensidad.
 const PARPADEO_COOLDOWN_MS = 10 * 60 * 1000;
-const ultimaLluviaPorEstacion = new Map(); // stationId -> timestamp del ultimo lluvia_rate > 0
+const ultimaLluviaPorEstacion = new Map();
+
+function debeParpadear(est, ahora = Date.now()) {
+  if (est.lluvia_rate > 0) ultimaLluviaPorEstacion.set(est.id, ahora);
+  const ultimaVez = ultimaLluviaPorEstacion.get(est.id);
+  return ultimaVez !== undefined && ahora - ultimaVez < PARPADEO_COOLDOWN_MS;
+}
+
+function iconoEstacion(nivel, parpadea) {
+  const color = RAIN_COLORS[nivel] || RAIN_COLORS.sin_dato;
+  return L.divIcon({
+    className: `gw-marker${parpadea ? ' gw-marker-parpadeo' : ''}`,
+    html: `<svg viewBox="0 0 20 18" width="20" height="18" aria-hidden="true"><path d="M10 1.5 18.5 16.5H1.5Z" fill="${color}" stroke="#1c1e22" stroke-width="1.5" stroke-linejoin="round"/></svg>`,
+    iconSize: [32, 32],
+    iconAnchor: [16, 16],
+    popupAnchor: [0, -8],
+  });
+}
+
+function lineasEstacion(est) {
+  if (est.nivel === 'sin_dato') return ['Sin datos recientes'];
+  const lineas = [
+    `Lluvia ahora: ${est.lluvia_rate != null ? `${est.lluvia_rate.toFixed(1)} mm/h` : 'sin dato'}`,
+    `Acumulado hoy: ${est.lluvia_mm != null ? `${est.lluvia_mm.toFixed(1)} mm` : 'sin dato'}`,
+  ];
+  if (est.temp != null) lineas.push(`Temp: ${tempOGuion(est.temp)}`);
+  return lineas;
+}
+
+function globoEstacion(est) {
+  const caja = document.createElement('div');
+  const titulo = document.createElement('strong');
+  titulo.textContent = est.nombre;
+  caja.append(titulo, ...lineasEstacion(est).map((texto) => {
+    const linea = document.createElement('div');
+    linea.textContent = texto;
+    return linea;
+  }));
+  return caja;
+}
+
+function pintarEstaciones() {
+  if (!capaEstaciones || !datosMapa) return;
+  capaEstaciones.clearLayers();
+  const calor = [];
+  datosMapa.forEach((est) => {
+    if (est.lat == null || est.lon == null) return;
+    const abrir = () => openStationModal(est.id, est.nombre);
+    L.marker([est.lat, est.lon], { icon: iconoEstacion(est.nivel, debeParpadear(est)), title: est.nombre })
+      .bindPopup(() => globoEstacion(est))
+      .on('click', abrir)
+      .on('keypress', (e) => { if (e.originalEvent.key === 'Enter') abrir(); })
+      .addTo(capaEstaciones);
+    if (est.lluvia_rate > 0) calor.push([est.lat, est.lon, Math.min(est.lluvia_rate, HEATMAP_RATE_MAX)]);
+  });
+  if (capaCalor) capaCalor.setLatLngs(calor);
+}
 
 async function fetchMapaLluvias() {
-  if (!rainMap || !markersLayer || !esriMods) return;
   try {
-    const res = await fetch('/api/mapa_lluvias');
-    const data = await res.json();
-
-    const { Graphic, Point, SpatialReference, HeatmapRenderer } = esriMods;
-    markersLayer.clear();
-    heatLayer.clear();
-
-    const wgs84 = new SpatialReference({ wkid: 4326 });
-    const heatGraphics = [];
-    const nuevosParpadeando = [];
-    const ahora = Date.now();
-
-    data.forEach(est => {
-      if (est.lat == null || est.lon == null) return;
-      const color = RAIN_COLORS[est.nivel] || RAIN_COLORS.sin_dato;
-      const punto = new Point(est.lon, est.lat, wgs84);
-      const rateTxt = est.lluvia_rate != null ? `${est.lluvia_rate.toFixed(1)} mm/h` : 'sin dato';
-      const mmTxt = est.lluvia_mm != null ? `${est.lluvia_mm.toFixed(1)} mm` : 'sin dato';
-      const tempTxt = est.temp != null ? `Temp: ${tempOGuion(est.temp)}` : '';
-      const lluviaTxt = est.nivel === 'sin_dato'
-        ? 'Sin datos recientes'
-        : `Lluvia ahora: ${rateTxt}<br>Acumulado hoy: ${mmTxt}`;
-      const graphic = new Graphic(punto, crearSimboloTriangulo(color), {
-        stationId: est.id, nombre: est.nombre, id: est.id,
-        lluviaTxt: lluviaTxt, tempTxt: tempTxt,
-      });
-      markersLayer.add(graphic);
-
-      if (est.lluvia_rate > 0) {
-        ultimaLluviaPorEstacion.set(est.id, ahora);
-        const intensidad = Math.min(est.lluvia_rate, HEATMAP_RATE_MAX);
-        const gHeat = new Graphic(punto, null, { lluvia: intensidad });
-        heatGraphics.push(gHeat);
-      }
-
-      // Parpadea si esta lloviendo ahora mismo, o si dejo de llover hace
-      // menos de PARPADEO_COOLDOWN_MS.
-      const ultimaVez = ultimaLluviaPorEstacion.get(est.id);
-      if (est.lluvia_rate > 0 || (ultimaVez && ahora - ultimaVez < PARPADEO_COOLDOWN_MS)) {
-        nuevosParpadeando.push(graphic);
-      }
-    });
-
-    graficosParpadeando = nuevosParpadeando;
-    iniciarParpadeoEstaciones();
-
-    if (heatGraphics.length) {
-      heatLayer.setRenderer(new HeatmapRenderer({
-        field: 'lluvia', blurRadius: 25, maxPixelIntensity: HEATMAP_RATE_MAX, minPixelIntensity: 0,
-      }));
-      heatGraphics.forEach(g => heatLayer.add(g));
-    }
-
-    actualizarPromedioRegional(data);
+    datosMapa = await pedirJson('/api/mapa_lluvias');
+    actualizarPromedioRegional(datosMapa);
+    pintarEstaciones();
   } catch (e) {
     console.error('Error cargando mapa de lluvias', e);
   }
@@ -253,9 +183,7 @@ async function openStationModal(stationId, nombre) {
   cargarSemanaEstacion(stationId, vigente);
 
   try {
-    const res = await fetch(`/api/estacion/${stationId}/historial?dias=1`);
-    if (!res.ok) throw new Error(res.status);
-    const data = await res.json();
+    const [data] = await Promise.all([pedirJson(`/api/estacion/${stationId}/historial?dias=1`), conChart()]);
     if (!vigente()) return;
     renderStationCharts(data);
     avisoEstacion24h(data.length ? '' : 'No hay datos de las últimas 24 horas para esta estación.', !data.length);

@@ -39,3 +39,24 @@ def test_la_version_cambia_si_cambia_el_archivo(tmp_path):
     antes = estaticos._huella(str(archivo), 1)
     archivo.write_text('b{}')
     assert estaticos._huella(str(archivo), 2) != antes
+
+
+def test_las_fuentes_se_guardan_un_anio(web):
+    r = web.get('/static/fonts/roboto-400.woff2')
+    assert r.status_code == 200
+    assert 'max-age=31536000' in r.headers['Cache-Control']
+
+
+@pytest.mark.parametrize('ruta', ['/', '/inicio', '/reporte-velez'])
+def test_todo_estatico_que_pide_la_pagina_existe(web, ruta):
+    html = web.get(ruta).get_data(as_text=True)
+    archivos = set(re.findall(r'"(/static/[^"?]+)', html))
+    assert archivos
+    for archivo in archivos:
+        assert web.get(archivo).status_code == 200, archivo
+
+
+def test_el_css_no_apunta_a_archivos_borrados(web):
+    for css in ('dashboard/base', 'site/tokens'):
+        for url in re.findall(r"url\('([^']+)'\)", web.get(f'/static/css/{css}.css').get_data(as_text=True)):
+            assert web.get(url).status_code == 200, url

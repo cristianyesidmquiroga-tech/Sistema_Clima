@@ -8,55 +8,11 @@ const CAPAS_SATELITE = {
   infrared: { layer: 'GOES-East_ABI_Band13_Clean_Infrared', tileMatrixSet: 'GoogleMapsCompatible_Level6', maxZoom: 6 },
 };
 let satLayer = null;
-let satMaxZoom = 7;
+let satUrl = null;
 
-// Pasado el zoom real del satelite no hay tiles mas finos. Hasta
-// OVERZOOM_TOPE_ZOOM se arma un mosaico con los tiles del ultimo nivel real,
-// cada uno como MapImage georreferenciada: ArcGIS los mueve con el mapa y
-// cubren toda la vista, en vez de una sola imagen que se cortaba en el borde.
-const OVERZOOM_TOPE_ZOOM = 11;
-const MERC_MAX = Math.PI * 6378137;
+// Pasado el zoom real del satelite se amplian sus mismos cuadros; mas alla de este ya no se distingue nada.
+const SAT_ZOOM_TOPE = 11;
 
-function tilesQueCubren(ext, z, margen = 1) {
-  const n = Math.pow(2, z);
-  const tam = (2 * MERC_MAX) / n;
-  const limitar = v => Math.min(n - 1, Math.max(0, v));
-  const c0 = limitar(Math.floor((ext.xmin + MERC_MAX) / tam) - margen);
-  const c1 = limitar(Math.floor((ext.xmax + MERC_MAX) / tam) + margen);
-  const r0 = limitar(Math.floor((MERC_MAX - ext.ymax) / tam) - margen);
-  const r1 = limitar(Math.floor((MERC_MAX - ext.ymin) / tam) + margen);
-  const tiles = [];
-  for (let row = r0; row <= r1; row++) {
-    for (let col = c0; col <= c1; col++) {
-      const xmin = -MERC_MAX + col * tam;
-      const ymax = MERC_MAX - row * tam;
-      tiles.push({ row, col, extent: { xmin, ymin: ymax - tam, xmax: xmin + tam, ymax } });
-    }
-  }
-  return tiles;
-}
-
-let satMosaico = null;
-let satMapImage = null;
-let satUrlTile = null;
-let satTilesPuestos = new Set();
-
-function completarMosaico() {
-  if (!satMosaico || !satMapImage || !satUrlTile || !rainMap || !rainMap.extent) return;
-  for (const t of tilesQueCubren(rainMap.extent, satMaxZoom)) {
-    const clave = `${t.row}/${t.col}`;
-    if (satTilesPuestos.has(clave)) continue;
-    satTilesPuestos.add(clave);
-    satMosaico.addImage(new satMapImage({
-      extent: Object.assign({ spatialReference: { wkid: 102100 } }, t.extent),
-      href: satUrlTile(satMaxZoom, t.row, t.col),
-    }));
-  }
-}
-
-// Tiles de referencia (oeste/centro/este) para probar si un horario tiene
-// datos reales en toda la vista, no solo en un punto — GOES a veces hace
-// escaneos parciales que no cubren todo el continente a la vez.
 // Cuadro que cubre la region en cada nivel: es el que tiene que traer datos.
 // Los de los bordes no sirven de prueba (el del oeste es casi todo oceano y pesa poco).
 const TILE_REGION = {
@@ -104,17 +60,6 @@ async function encontrarHoraValida(cfg, probar = tileTieneDatos, ahora = Date.no
   return null;
 }
 
-function actualizarVisibilidadSatelite() {
-  if (!rainMap) return;
-  const zoom = rainMap.getZoom();
-  if (satLayer) satLayer.setVisibility(zoom <= satMaxZoom);
-  if (satMosaico) {
-    const mostrarMosaico = zoom > satMaxZoom && zoom <= OVERZOOM_TOPE_ZOOM;
-    satMosaico.setVisibility(mostrarMosaico);
-    if (mostrarMosaico) completarMosaico();
-  }
-}
-
 let satRetryTimer = null;
 let satSinDatosSeguidos = 0;
 // Cada carga lleva su numero; si el usuario cambia de capa mientras la anterior
@@ -123,9 +68,16 @@ let satPedido = 0;
 
 function quitarSatelite() {
   if (satLayer) rainMap.removeLayer(satLayer);
-  if (satMosaico) rainMap.removeLayer(satMosaico);
   satLayer = null;
-  satMosaico = null;
+  satUrl = null;
+}
+
+// Los cuadros que fallan por congestion se piden otra vez, sin volver a bajar los demas.
+function reintentarCuadro({ tile }) {
+  if (tile.dataset.reintento) return;
+  tile.dataset.reintento = '1';
+  const url = tile.src;
+  setTimeout(() => { tile.src = url; }, 3000);
 }
 
 function ponerHoraSatelite(texto) {
@@ -146,7 +98,7 @@ function capaSatelitePorDefectoSegunHora() {
 }
 
 async function loadSatelliteLayer() {
-  if (!esriMods || !rainMap) return;
+  if (!rainMap) return;
   if (satRetryTimer) { clearTimeout(satRetryTimer); satRetryTimer = null; }
   const select = document.getElementById('gwSatSelect');
   const clave = select ? select.value : 'geocolor';
@@ -170,33 +122,17 @@ async function loadSatelliteLayer() {
     return;
   }
   satSinDatosSeguidos = 0;
-  satMaxZoom = cfg.maxZoom;
   ponerHoraSatelite('Imagen: ' + new Date(tiempo).toLocaleTimeString(
     'es-CO', { hour: '2-digit', minute: '2-digit' }));
 
-  const base = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${cfg.layer}/default/${tiempo}/${cfg.tileMatrixSet}`;
-  const tileUrl = `${base}/\${level}/\${row}/\${col}.png`;
-  const urlTile = (z, row, col) => `${base}/${z}/${row}/${col}.png`;
-
-  function ponerCapa() {
-    require(["esri/layers/WebTiledLayer", "esri/layers/MapImageLayer", "esri/layers/MapImage"],
-      function (WebTiledLayer, MapImageLayer, MapImage) {
-        if (!rainMap || pedido !== satPedido) return;
-        quitarSatelite();
-        satLayer = new WebTiledLayer(tileUrl, { id: "satelite", opacity: 0.7 });
-        satMosaico = new MapImageLayer({ id: "satelite-mosaico", opacity: 0.7 });
-        satMapImage = MapImage;
-        satUrlTile = urlTile;
-        satTilesPuestos = new Set();
-        rainMap.addLayer(satLayer);
-        rainMap.addLayer(satMosaico);
-        actualizarVisibilidadSatelite();
-      });
-  }
-
-  ponerCapa();
-  // Segunda pasada unos segundos despues: los tiles que ya cargaron salen
-  // de la cache al instante, y los que fallaron por congestion de
-  // conexiones simultaneas en la carga inicial se vuelven a pedir.
-  satRetryTimer = setTimeout(() => { satRetryTimer = null; ponerCapa(); }, 4000);
+  const url = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${cfg.layer}/default/${tiempo}/${cfg.tileMatrixSet}/{z}/{y}/{x}.png`;
+  if (url === satUrl) return;
+  quitarSatelite();
+  satUrl = url;
+  satLayer = L.tileLayer(
+    url,
+    { opacity: 0.7, zIndex: 2, maxNativeZoom: cfg.maxZoom, maxZoom: SAT_ZOOM_TOPE, attribution: 'Nubes: NASA GIBS' },
+  );
+  satLayer.on('tileerror', reintentarCuadro);
+  satLayer.addTo(rainMap);
 }

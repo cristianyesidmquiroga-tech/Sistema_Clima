@@ -27,7 +27,10 @@ def url_estatico(archivo):
 def cache_de_estaticos(respuesta):
     if request.endpoint != 'static' or respuesta.status_code != 200:
         return respuesta
-    if request.args.get('v'):
+    if request.path.endswith('.woff2'):
+        # El CSS las pide sin version; si una fuente cambia, cambia de nombre.
+        respuesta.headers['Cache-Control'] = f'public, max-age={UN_ANIO}'
+    elif request.args.get('v'):
         respuesta.headers['Cache-Control'] = f'public, max-age={UN_ANIO}, immutable'
     else:
         respuesta.headers['Cache-Control'] = f'public, max-age={UNA_HORA}'
