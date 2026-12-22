@@ -9,6 +9,7 @@ const CAPAS_SATELITE = {
 };
 let satLayer = null;
 let satUrl = null;
+let satConFallos = false;
 
 // Pasado el zoom real del satelite se amplian sus mismos cuadros; mas alla de este ya no se distingue nada.
 const SAT_ZOOM_TOPE = 11;
@@ -70,11 +71,12 @@ function quitarSatelite() {
   if (satLayer) rainMap.removeLayer(satLayer);
   satLayer = null;
   satUrl = null;
+  satConFallos = false;
 }
 
 // Los cuadros que fallan por congestion se piden otra vez, sin volver a bajar los demas.
 function reintentarCuadro({ tile }) {
-  if (tile.dataset.reintento) return;
+  if (tile.dataset.reintento) { satConFallos = true; return; }
   tile.dataset.reintento = '1';
   const url = tile.src;
   setTimeout(() => { tile.src = url; }, 3000);
@@ -126,7 +128,7 @@ async function loadSatelliteLayer() {
     'es-CO', { hour: '2-digit', minute: '2-digit' }));
 
   const url = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${cfg.layer}/default/${tiempo}/${cfg.tileMatrixSet}/{z}/{y}/{x}.png`;
-  if (url === satUrl) return;
+  if (url === satUrl && !satConFallos) return;
   quitarSatelite();
   satUrl = url;
   satLayer = L.tileLayer(

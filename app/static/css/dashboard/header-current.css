@@ -143,3 +143,9 @@
   margin-bottom: 24px;
   line-height: 1.8;
 }
+
+@media (max-width: 350px) {
+  .gw-huge-icon { width: 52px; height: 52px; }
+  .gw-temp-value { font-size: 52px; }
+  .gw-main-left { gap: 6px; }
+}

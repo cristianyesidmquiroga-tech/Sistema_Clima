@@ -72,8 +72,8 @@
   text-shadow: none;
 }
 .gw-rain-map.leaflet-container { font-family: inherit; }
-.gw-marker { display: flex; align-items: center; justify-content: center; }
-.gw-marker svg { display: block; }
+.gw-rain-map .gw-marker { display: flex; align-items: center; justify-content: center; }
+.gw-rain-map .gw-marker svg { display: block; }
 .gw-rain-legend {
   display: flex;
   flex-wrap: wrap;

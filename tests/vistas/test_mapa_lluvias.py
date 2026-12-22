@@ -1,6 +1,7 @@
 import threading
 
 import pytest
+from redis.exceptions import RedisError
 
 import app.routes.api as api_mod
 
@@ -65,14 +66,75 @@ def test_una_estacion_con_error_no_tumba_a_las_demas(client, monkeypatch):
     assert set(niveles.values()) == {'sin_lluvia'}
 
 
-@pytest.mark.parametrize('obs, esperado', [
-    (_obs_falsa('IGUAVA3'), api_mod.CACHE_MAPA_LLUVIAS_TTL),
-    (None, api_mod.CACHE_MAPA_VACIO_TTL),
-])
-def test_el_mapa_vacio_se_reintenta_pronto(client, monkeypatch, obs, esperado):
-    guardados = []
+@pytest.fixture
+def wu(client, monkeypatch):
+    estado = {'responde': True, 'cuota': True, 'consultas': 0}
+
+    def consultar(station_id):
+        estado['consultas'] += 1
+        if not estado['responde']:
+            raise RuntimeError('WU caido')
+        return _obs_falsa('IGUAVA3')
+
     monkeypatch.setattr(api_mod, 'WU_API_KEY', 'clave-de-pruebas')
-    monkeypatch.setattr(api_mod, '_consultar_estacion_wu', lambda i: obs)
-    monkeypatch.setattr(api_mod.cache, 'set', lambda clave, valor, timeout: guardados.append(timeout))
+    monkeypatch.setattr(api_mod, '_consultar_estacion_wu', consultar)
+    monkeypatch.setattr(api_mod, 'tomar', lambda *a, **k: estado['cuota'])
+    return estado
+
+
+def _niveles(client):
+    return {d['nivel'] for d in client.get('/api/mapa_lluvias').get_json()}
+
+
+def test_dos_visitas_gastan_una_sola_ronda_de_consultas(client, wu):
     client.get('/api/mapa_lluvias')
-    assert guardados == [esperado]
+    client.get('/api/mapa_lluvias')
+    assert wu['consultas'] == len(api_mod.ESTACIONES_MAPA_LLUVIAS)
+
+
+@pytest.mark.parametrize('falla', ['responde', 'cuota'])
+def test_si_wu_falla_se_muestra_el_ultimo_mapa_bueno(client, wu, falla):
+    assert _niveles(client) == {'sin_lluvia'}
+    api_mod.cache.delete('mapa_lluvias')
+    wu[falla] = False
+    assert _niveles(client) == {'sin_lluvia'}
+
+
+def test_sin_cuota_para_todas_no_se_consulta_ninguna(client, wu):
+    wu['cuota'] = False
+    assert _niveles(client) == {'sin_dato'}
+    assert wu['consultas'] == 0
+
+
+@pytest.mark.parametrize('responde, esperado', [
+    (True, api_mod.CACHE_MAPA_LLUVIAS_TTL), (False, api_mod.CACHE_MAPA_REINTENTO_TTL)])
+def test_tras_una_falla_se_reintenta_pronto(client, wu, monkeypatch, responde, esperado):
+    wu['responde'] = responde
+    tiempos = {}
+    monkeypatch.setattr(api_mod.cache, 'set', lambda clave, valor, timeout: tiempos.update({clave: timeout}))
+    client.get('/api/mapa_lluvias')
+    assert tiempos['mapa_lluvias'] == esperado
+
+
+def test_mientras_otra_visita_consulta_se_usa_el_ultimo_mapa(client, wu):
+    api_mod.cache.set('mapa_lluvias_ultimo', [{'nivel': 'bajo'}], timeout=60)
+    api_mod.cache.add('mapa_lluvias_turno', 1, timeout=60)
+    assert _niveles(client) == {'bajo'}
+    assert wu['consultas'] == 0
+
+
+def test_sin_redis_el_mapa_responde_en_gris(client, wu, monkeypatch):
+    def caido(*a, **k):
+        raise RedisError('sin conexion')
+    monkeypatch.setattr(api_mod.cache, 'get', caido)
+    assert _niveles(client) == {'sin_dato'}
+    assert wu['consultas'] == 0
+
+
+def test_la_llave_de_wu_no_queda_en_los_logs(client, wu, monkeypatch, capsys):
+    def falla(station_id):
+        raise RuntimeError('429 for url: https://api.weather.com/v2?stationId=X&apiKey=SECRETA&units=m')
+    monkeypatch.setattr(api_mod, '_consultar_estacion_wu', falla)
+    client.get('/api/mapa_lluvias')
+    salida = capsys.readouterr().out
+    assert 'apiKey=***' in salida and 'SECRETA' not in salida

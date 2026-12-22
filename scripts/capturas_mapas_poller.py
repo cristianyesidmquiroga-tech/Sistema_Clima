@@ -27,7 +27,7 @@ from collections import defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from scripts.latido import dormir
+from scripts.latido import dormir, latir
 
 from app import create_app
 from app.models.reporte_velez import (
@@ -84,6 +84,7 @@ def _horas_gibs_candidatas():
 def _capturar_capa(nombre_capa, cfg, fecha):
     contenido = None
     for tiempo in _horas_gibs_candidatas():
+        latir()
         try:
             r = requests.get(_tile_url(cfg, tiempo), timeout=15)
             if r.status_code == 200 and len(r.content) > 2000:
@@ -125,6 +126,32 @@ def _capturas_viejas(nombre_capa, hoy):
     return por_mes
 
 
+def _leer(archivo):
+    with open(os.path.join(DIR_CAPTURAS, archivo), "rb") as f:
+        return f.read()
+
+
+def _empacar(ruta_zip, archivos):
+    """Arma el zip aparte y lo cambia de una sola vez: un corte a mitad de camino
+    no puede danar el que ya existe."""
+    temporal = f"{ruta_zip}.tmp"
+    with zipfile.ZipFile(temporal, "w", zipfile.ZIP_DEFLATED) as nuevo:
+        if os.path.exists(ruta_zip):
+            with zipfile.ZipFile(ruta_zip) as anterior:
+                for nombre in dict.fromkeys(anterior.namelist()):
+                    if nombre not in archivos:
+                        nuevo.writestr(nombre, anterior.read(nombre))
+        for archivo in archivos:
+            nuevo.writestr(archivo, _leer(archivo))
+    with zipfile.ZipFile(temporal) as listo:
+        for archivo in archivos:
+            if listo.read(archivo) != _leer(archivo):
+                raise OSError(f"{archivo} no quedo igual dentro del zip")
+    with open(temporal, "rb+") as f:
+        os.fsync(f.fileno())
+    os.replace(temporal, ruta_zip)
+
+
 def comprimir_capturas_viejas(hoy=None):
     """Empaqueta en un .zip mensual las capturas con mas de 3 meses, sin
     perder el dato (ver docs/archivo_capturas_mapas.md)."""
@@ -133,14 +160,15 @@ def comprimir_capturas_viejas(hoy=None):
         for mes, capturas in _capturas_viejas(nombre_capa, hoy).items():
             os.makedirs(DIR_ARCHIVO_COMPRIMIDO, exist_ok=True)
             nombre_zip = f"{nombre_capa}_{mes}.zip"
-            with zipfile.ZipFile(os.path.join(DIR_ARCHIVO_COMPRIMIDO, nombre_zip), "a", zipfile.ZIP_DEFLATED) as zf:
-                ya_estan = set(zf.namelist())
-                for _, archivo in capturas:
-                    if archivo not in ya_estan:
-                        zf.write(os.path.join(DIR_CAPTURAS, archivo), arcname=archivo)
+            archivos = [archivo for _, archivo in capturas]
+            try:
+                _empacar(os.path.join(DIR_ARCHIVO_COMPRIMIDO, nombre_zip), archivos)
+            except (OSError, zipfile.BadZipFile) as e:
+                print(f"[CapturasMapas] {nombre_zip} no se pudo armar, los PNG se conservan: {e}")
+                continue
             # Se borra despues de marcar: si marcar falla, la base no queda apuntando a archivos borrados.
             marcar_capturas_comprimidas(MAPA, nombre_capa, [f for f, _ in capturas], f"archivo_datos/capturas_mapas/{nombre_zip}")
-            for _, archivo in capturas:
+            for archivo in archivos:
                 os.remove(os.path.join(DIR_CAPTURAS, archivo))
             print(f"[CapturasMapas] Comprimidas {len(capturas)} capturas de {nombre_capa} ({mes}) en {nombre_zip}")
 

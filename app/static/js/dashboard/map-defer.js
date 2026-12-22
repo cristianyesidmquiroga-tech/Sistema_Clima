@@ -40,6 +40,6 @@
     cargarLibreria().catch(() => {});
     fetchMapaLluvias();
     cadaCiertoTiempo(fetchMapaLluvias, 5 * 60000);
+    alAcercarse(mapEl, arrancarMapa, 400);
   });
-  alAcercarse(mapEl, arrancarMapa, 800);
 })();

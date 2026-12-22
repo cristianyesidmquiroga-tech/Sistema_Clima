@@ -16,7 +16,7 @@ import requests
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scripts.latido import dormir, latir  # noqa: E402
-from app.cuota_wu import tomar  # noqa: E402
+from app.cuota_wu import LlaveLimitada, llave_limitada, sin_llave, tomar  # noqa: E402
 from app.security import _enviar_correo  # noqa: E402
 
 WU_STATION_ID = os.environ.get("WU_STATION_ID", "")
@@ -30,10 +30,6 @@ WU_URL = "https://api.weather.com/v2/pws/observations/current"
 ALERTA_SIN_DATOS = int(os.environ.get("ALERTA_SIN_DATOS_SEG", "1800"))
 
 
-class LlaveLimitada(Exception):
-    pass
-
-
 def fetch_wu():
     if not tomar("estacion"):
         print("[WU] Cuota de esta hora gastada, espero la siguiente vuelta.")
@@ -45,7 +41,7 @@ def fetch_wu():
         "apiKey": WU_API_KEY,
     }
     r = requests.get(WU_URL, params=params, timeout=15)
-    if r.status_code in (401, 429) and "throttl" in r.text.lower():
+    if llave_limitada(r):
         raise LlaveLimitada(r.text[:200])
     if r.status_code != 200:
         print(f"[WU] HTTP {r.status_code}: {r.text[:200]}")
@@ -118,7 +114,7 @@ def run():
             print(f"[WU] Llave limitada por WU, espero {ESPERA_LIMITADA}s: {e}")
             espera = ESPERA_LIMITADA
         except Exception as e:
-            print(f"[WU] Error: {e}")
+            print(f"[WU] Error: {sin_llave(e)}")
         # El latido solo cuenta lecturas guardadas: un poller vivo sin datos queda unhealthy.
         if guardo:
             latir()

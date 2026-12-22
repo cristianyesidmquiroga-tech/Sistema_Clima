@@ -40,6 +40,7 @@ async function cargarNoticias() {
   if (!cont) return;
   try {
     const res = await fetch('/api/noticias');
+    if (!res.ok) throw new Error(res.status);
     const noticias = await res.json();
     if (!noticias.length) {
       cont.innerHTML = '<p class="gwi-noticias-vacio">Todavía no hay noticias publicadas hoy.</p>';

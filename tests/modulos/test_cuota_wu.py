@@ -28,12 +28,12 @@ class RedisFalso:
     def __init__(self):
         self.datos = {}
 
-    def incr(self, clave):
-        self.datos[clave] = self.datos.get(clave, 0) + 1
+    def incr(self, clave, cantidad=1):
+        self.datos[clave] = self.datos.get(clave, 0) + cantidad
         return self.datos[clave]
 
-    def decr(self, clave):
-        self.datos[clave] -= 1
+    def decr(self, clave, cantidad=1):
+        self.datos[clave] -= cantidad
 
     def expire(self, clave, segundos):
         pass
@@ -78,7 +78,7 @@ def test_sin_redis_no_se_frena_la_consulta():
     from app.cuota_wu import tomar
 
     class Caido:
-        def incr(self, clave):
+        def incr(self, clave, cantidad=1):
             raise ConnectionError("redis caido")
 
     assert tomar("estacion", cliente=Caido())
@@ -89,3 +89,11 @@ def test_el_poller_no_llama_a_wu_sin_cuota(monkeypatch):
     monkeypatch.setattr(wu_poller, "tomar", lambda consumidor: False)
     monkeypatch.setattr(wu_poller.requests, "get", lambda *a, **k: llamadas.append(1))
     assert wu_poller.fetch_wu() is None and not llamadas
+
+
+def test_una_ronda_se_aprueba_completa_o_no_se_aprueba():
+    from app.cuota_wu import tomar
+    redis = RedisFalso()
+    assert not tomar("mapa", datetime(2026, 11, 26, 0, 5, tzinfo=timezone.utc), redis, cantidad=6)
+    assert tomar("mapa", datetime(2026, 11, 26, 0, 30, tzinfo=timezone.utc), redis, cantidad=6)
+    assert list(redis.datos.values()) == [6]

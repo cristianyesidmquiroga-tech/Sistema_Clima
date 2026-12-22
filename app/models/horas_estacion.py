@@ -1,12 +1,16 @@
 from datetime import datetime, timedelta
 
-from sqlalchemy.dialects.postgresql import aggregate_order_by, array_agg
 from sqlalchemy.sql import func
 
-from app.models.models import HistorialEstacion, Lectura, db
+from app.models.models import (
+    MINUTOS_CAMBIO_DE_DIA, HistorialEstacion, Lectura, db, inicio_hoy_colombia_utc, lluvia_del_dia,
+)
 
 ESTACION_PROPIA = "IGUAVA3"
 COLOMBIA = timedelta(hours=-5)
+# Con pocas lecturas (una caida a mitad de hora) la fila completa de WU describe mejor la hora.
+LECTURAS_MINIMAS = 10
+CAMPOS = [c.name for c in HistorialEstacion.__table__.columns if c.name not in ('id', 'station_id', 'timestamp')]
 
 
 def _hora(momento):
@@ -21,28 +25,12 @@ def _redondeo(valor):
     return None if valor is None else round(valor, 1)
 
 
-def _lluvia_por_hora(filas):
-    # lluvia_dia es el acumulado desde medianoche: la hora es lo que subio frente a la anterior.
-    lluvia, anterior, dia = {}, 0, None
-    for f in filas:
-        if _dia_local(f.hora) != dia:
-            anterior, dia = 0, _dia_local(f.hora)
-        acumulado = f.lluvia_dia[0] if f.lluvia_dia else None
-        if acumulado is None:
-            lluvia[f.hora] = None
-            continue
-        lluvia[f.hora] = round(max(acumulado - anterior, 0), 1)
-        anterior = acumulado
-    return lluvia
-
-
-def horas_de_lecturas(limite):
-    # Se lee desde la medianoche local para que la primera hora no cargue la lluvia de todo el dia.
-    desde = datetime.combine(_dia_local(limite), datetime.min.time()) - COLOMBIA
+def _horas_propias(desde):
+    """hora -> (cuantas lecturas, valores). En lluvia_mm va el acumulado del dia."""
     hora = func.date_trunc('hour', Lectura.timestamp).label('hora')
-    ultima_lluvia = array_agg(aggregate_order_by(Lectura.lluvia_dia, Lectura.timestamp.desc()))
     filas = db.session.query(
         hora,
+        func.count(Lectura.id).label('cuantas'),
         func.avg(Lectura.temp_exterior).label('temp_avg'),
         func.max(Lectura.temp_exterior).label('temp_max'),
         func.min(Lectura.temp_exterior).label('temp_min'),
@@ -58,28 +46,66 @@ def horas_de_lecturas(limite):
         func.min(Lectura.presion_relativa).label('presion_min'),
         func.max(Lectura.radiacion_solar).label('radiacion_solar_max'),
         func.max(Lectura.uv_index).label('uv_max'),
-        ultima_lluvia.filter(Lectura.lluvia_dia.isnot(None)).label('lluvia_dia'),
-    ).filter(Lectura.timestamp >= desde).group_by(hora).order_by(hora).all()
+        lluvia_del_dia().label('lluvia_mm'),
+    ).filter(Lectura.timestamp >= desde).group_by(hora).all()
+    return {
+        f.hora: (f.cuantas, {c: _redondeo(getattr(f, c)) for c in f._fields if c not in ('hora', 'cuantas')})
+        for f in filas
+    }
 
-    lluvia = _lluvia_por_hora(filas)
-    return [
-        HistorialEstacion(
-            station_id=ESTACION_PROPIA, timestamp=f.hora, lluvia_mm=lluvia[f.hora],
-            **{campo: _redondeo(getattr(f, campo)) for campo in f._fields if campo not in ('hora', 'lluvia_dia')},
-        )
-        for f in filas if f.hora >= _hora(limite)
-    ]
+
+def _horas_wu(station_id, desde):
+    """hora -> (momento, valores). WU tambien entrega la lluvia acumulada desde medianoche."""
+    filas = HistorialEstacion.query.filter(
+        HistorialEstacion.station_id == station_id,
+        HistorialEstacion.timestamp >= desde,
+    ).order_by(HistorialEstacion.timestamp.asc()).all()
+    horas = {}
+    for f in filas:
+        # Un corte parcial (00:09) y el completo (00:59) son la misma hora: queda el ultimo.
+        valores = {c: getattr(f, c) for c in CAMPOS}
+        if f.timestamp - inicio_hoy_colombia_utc(f.timestamp) < timedelta(minutes=MINUTOS_CAMBIO_DE_DIA):
+            valores['lluvia_mm'] = None
+        horas[_hora(f.timestamp)] = (f.timestamp, valores)
+    return horas
+
+
+def _mezclar(propias, wu, ahora):
+    horas = {}
+    for hora in propias.keys() | wu.keys():
+        cuantas, propia = propias.get(hora, (0, None))
+        momento, externa = wu.get(hora, (hora, None))
+        usar_propia = propia and (externa is None or cuantas >= LECTURAS_MINIMAS or hora == _hora(ahora))
+        valores = dict(propia if usar_propia else externa)
+        acumulados = [v['lluvia_mm'] for v in (propia, externa) if v and v['lluvia_mm'] is not None]
+        valores['lluvia_mm'] = max(acumulados, default=None)
+        horas[hora if usar_propia else momento] = valores
+    return dict(sorted(horas.items()))
+
+
+def _acumulado_a_lluvia_por_hora(horas):
+    tope, dia = 0, None
+    for momento, valores in horas.items():
+        if _dia_local(momento) != dia:
+            tope, dia = 0, _dia_local(momento)
+        acumulado = valores['lluvia_mm']
+        if acumulado is None:
+            continue
+        valores['lluvia_mm'] = round(max(acumulado - tope, 0), 1)
+        tope = max(tope, acumulado)
 
 
 def obtener_horas_estacion(station_id, dias=1):
     """Una fila por hora. La estacion propia usa sus lecturas y Wunderground solo llena los huecos."""
-    limite = datetime.utcnow() - timedelta(days=dias)
-    guardadas = HistorialEstacion.query.filter(
-        HistorialEstacion.station_id == station_id,
-        HistorialEstacion.timestamp >= limite,
-    ).order_by(HistorialEstacion.timestamp.asc()).all()
-    # WU puede guardar un corte parcial (00:09) y el completo (00:59) de la misma hora: queda el ultimo.
-    horas = {_hora(f.timestamp): f for f in guardadas}
-    if station_id == ESTACION_PROPIA:
-        horas.update({f.timestamp: f for f in horas_de_lecturas(limite)})
-    return [horas[h] for h in sorted(horas)]
+    ahora = datetime.utcnow()
+    limite = ahora - timedelta(days=dias)
+    # Se lee desde la medianoche local para que la primera hora no cargue la lluvia de todo el dia.
+    desde = inicio_hoy_colombia_utc(limite)
+    propias = _horas_propias(desde) if station_id == ESTACION_PROPIA else {}
+    horas = _mezclar(propias, _horas_wu(station_id, desde), ahora)
+    _acumulado_a_lluvia_por_hora(horas)
+    # Son objetos nuevos, sin sesion: las filas guardadas del historial no se tocan.
+    return [
+        HistorialEstacion(station_id=station_id, timestamp=momento, **valores)
+        for momento, valores in horas.items() if momento >= _hora(limite)
+    ]

@@ -1,8 +1,15 @@
-from datetime import datetime
+import subprocess
+import sys
+from datetime import datetime, timedelta
 
-from sqlalchemy import inspect
+import pytest
+from sqlalchemy import inspect, text
 
-from app.models.models import Lectura, db, obtener_analisis_historico, obtener_datos_por_fecha
+import app.models.models as modelos
+from app.models.models import (
+    Lectura, db, lluvia_desde, obtener_analisis_historico, obtener_datos_por_fecha, obtener_resumen_semana,
+    obtener_stats_dia,
+)
 
 
 def lectura(momento_utc, **valores):
@@ -41,9 +48,12 @@ def test_anos_sin_tilde_responde_igual(client, sesion):
     assert client.get('/api/analisis?tipo=anos').get_json() == client.get('/api/analisis?tipo=años').get_json() != []
 
 
-def test_las_lecturas_tienen_indice_por_fecha(app, sesion):
-    indices = inspect(db.engine).get_indexes('lecturas')
-    assert ['timestamp'] in [i['column_names'] for i in indices]
+def test_una_tabla_que_ya_existia_recibe_su_indice_al_arrancar(app, sesion):
+    db.session.execute(text('DROP INDEX IF EXISTS ix_lecturas_timestamp'))
+    db.session.commit()
+    # Otro proceso: un segundo create_app aqui cambiaria la cache y el limitador de las demas pruebas.
+    subprocess.run([sys.executable, '-c', 'from app import create_app; create_app()'], check=True, timeout=60)
+    assert ['timestamp'] in [i['column_names'] for i in inspect(db.engine).get_indexes('lecturas')]
 
 
 def test_el_acumulado_de_ayer_no_se_cuela_en_el_dia_nuevo(client, sesion):
@@ -53,3 +63,60 @@ def test_el_acumulado_de_ayer_no_se_cuela_en_el_dia_nuevo(client, sesion):
     db.session.commit()
     dias = {d['fecha']: d['lluvia'] for d in obtener_analisis_historico('dias')}
     assert dias == {'2026-11-03': 20, '2026-11-04': 0}
+
+
+def test_ninguna_cifra_repite_el_acumulado_de_ayer(client, sesion, monkeypatch):
+    class Reloj(datetime):
+        @classmethod
+        def utcnow(cls):
+            return datetime(2026, 11, 4, 5, 30)
+
+    for momento, lluvia in ((datetime(2026, 11, 4, 4, 58), 20), (datetime(2026, 11, 4, 5, 1), 20),
+                            (datetime(2026, 11, 4, 5, 20), 0)):
+        lectura(momento, temp_exterior=17, lluvia_dia=lluvia)
+    db.session.commit()
+    monkeypatch.setattr(modelos, 'datetime', Reloj)
+    assert obtener_stats_dia()['lluvia_total'] == 0
+    assert obtener_datos_por_fecha('2026-11-04')['lluvia_total'] == 0
+    assert obtener_resumen_semana()['lluvia_semana'] == 20
+    comparacion = client.get('/api/stats/comparative').get_json()['datos']['semanal']
+    assert comparacion[0]['lluvia_max_diaria'] == 20
+
+
+@pytest.mark.parametrize('tipo, cuantos, paso', [('dias', 30, 1), ('semanas', 12, 7), ('meses', 12, 31), ('años', 5, 366)])
+def test_se_muestran_los_periodos_mas_recientes(client, sesion, tipo, cuantos, paso):
+    for n in range(cuantos + 2):
+        lectura(datetime(2026, 11, 15, 15) - timedelta(days=paso * n), temp_exterior=20, lluvia_dia=1)
+    db.session.commit()
+    fechas = [f['fecha'] for f in obtener_analisis_historico(tipo)]
+    assert len(fechas) == cuantos
+    assert fechas == sorted(fechas, reverse=True)
+    assert fechas[0].startswith('2026')
+
+
+def test_dos_semanas_seguidas_no_cuentan_la_misma_tormenta(client, sesion, monkeypatch):
+    publicacion = datetime(2026, 11, 17, 15, 0)
+    for hora, lluvia in ((8, 20), (14, 20), (20, 25)):
+        lectura(datetime(2026, 11, 10, hora), lluvia_dia=lluvia)
+    db.session.commit()
+    assert lluvia_desde(publicacion - timedelta(days=7)) == 5
+    assert lluvia_desde(publicacion - timedelta(days=14)) == 25
+
+
+def test_sin_pluviometro_la_lluvia_queda_sin_dato(client, sesion):
+    lectura(datetime(2026, 11, 10, 15), temp_exterior=20)
+    db.session.commit()
+    assert lluvia_desde(datetime(2026, 11, 9)) is None
+
+
+def test_una_fecha_fuera_de_rango_responde_400(client):
+    assert client.get('/api/fecha?fecha=9999-12-31').status_code == 400
+
+
+def test_la_comparacion_de_semanas_usa_la_suma(client, sesion):
+    lunes = datetime(2026, 11, 9, 20)
+    for dia in range(7):
+        lectura(lunes - timedelta(days=7 - dia), temp_exterior=20, lluvia_dia=15)
+    lectura(lunes, temp_exterior=20, lluvia_dia=20)
+    db.session.commit()
+    assert 'La semana pasada llovió más que esta semana.' in client.get('/api/stats/comparative').get_json()['analisis']

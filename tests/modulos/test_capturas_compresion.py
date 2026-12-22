@@ -1,5 +1,6 @@
 import zipfile
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
@@ -51,5 +52,54 @@ def test_un_zip_vacio_de_antes_se_completa(carpetas, monkeypatch):
         assert len(zf.namelist()) == 2
 
 
-def test_la_captura_diaria_se_guarda_donde_la_compresion_la_busca():
-    assert capturas.DIR_CAPTURAS.endswith('app/static/img/reporte-velez/capturas')
+def test_una_captura_diaria_termina_dentro_de_su_zip(carpetas, monkeypatch):
+    fotos, ruta_zip = carpetas
+    cfg = {'layer': 'x', 'tileMatrixSet': 'y', 'zoom': 7, 'row': 1, 'col': 1}
+    monkeypatch.setattr(capturas, 'marcar_capturas_comprimidas', lambda *a: None)
+    monkeypatch.setattr(capturas, 'guardar_captura_mapa', lambda *a: None)
+    monkeypatch.setattr(capturas, 'latir', lambda: None)
+    monkeypatch.setattr(capturas.requests, 'get', lambda *a, **k: SimpleNamespace(status_code=200, content=b'x' * 3000))
+    capturas._capturar_capa('geocolor', cfg, date(2026, 7, 9))
+    capturas.comprimir_capturas_viejas(HOY)
+    with zipfile.ZipFile(ruta_zip) as zf:
+        assert len(zf.read('geocolor_2026-07-09.png')) == 3000
+
+
+def _comprimido_en_dos_tandas(carpetas, monkeypatch):
+    fotos, ruta_zip = carpetas
+    monkeypatch.setattr(capturas, 'marcar_capturas_comprimidas', lambda *a: None)
+    capturas.comprimir_capturas_viejas(HOY)
+    (fotos / 'geocolor_2026-07-20.png').write_bytes(b'segunda tanda')
+    return fotos, ruta_zip
+
+
+def test_la_segunda_tanda_del_mes_conserva_la_primera(carpetas, monkeypatch):
+    _, ruta_zip = _comprimido_en_dos_tandas(carpetas, monkeypatch)
+    capturas.comprimir_capturas_viejas(HOY)
+    with zipfile.ZipFile(ruta_zip) as zf:
+        assert sorted(zf.namelist()) == [f'geocolor_2026-07-{d}.png' for d in ('01', '02', '20')]
+
+
+def test_un_corte_a_mitad_no_dana_el_zip_ni_borra_imagenes(carpetas, monkeypatch):
+    fotos, ruta_zip = _comprimido_en_dos_tandas(carpetas, monkeypatch)
+    antes = ruta_zip.read_bytes()
+
+    def disco_lleno(archivo):
+        raise OSError('No space left on device')
+    monkeypatch.setattr(capturas, '_leer', disco_lleno)
+    capturas.comprimir_capturas_viejas(HOY)
+    assert ruta_zip.read_bytes() == antes
+    assert (fotos / 'geocolor_2026-07-20.png').exists()
+
+
+def test_un_zip_ilegible_no_se_toca(carpetas, monkeypatch):
+    fotos, ruta_zip = carpetas
+    ruta_zip.parent.mkdir()
+    ruta_zip.write_bytes(b'roto')
+    capturas.comprimir_capturas_viejas(HOY)
+    assert ruta_zip.read_bytes() == b'roto'
+    assert (fotos / 'geocolor_2026-07-01.png').exists()
+
+
+def test_se_buscan_capturas_de_hasta_cuatro_horas_atras():
+    assert len(capturas._horas_gibs_candidatas()) >= 23

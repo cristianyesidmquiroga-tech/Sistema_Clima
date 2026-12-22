@@ -1,0 +1,60 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import { cargarTablero } from './tablero.mjs';
+
+const LECTURA = { temp_exterior: 21, humedad_exterior: 80, velocidad_viento: 4, direccion_viento: 90 };
+
+function contenedor() {
+  return {
+    hijos: [], style: {}, dataset: {}, scrollLeft: 0, clientWidth: 0,
+    set innerHTML(_) { this.hijos = []; },
+    appendChild(h) { this.hijos.push(h); },
+    querySelector: () => null, querySelectorAll: () => [],
+  };
+}
+
+function pronostico() {
+  const horas = Array.from({ length: 72 }, (_, h) => {
+    const t = new Date();
+    t.setHours(h - 24, 0, 0, 0);
+    return t.toISOString();
+  });
+  const fijo = v => horas.map(() => v);
+  return { hourly: {
+    time: horas, temperature_2m: fijo(17), relative_humidity_2m: fijo(70), wind_speed_10m: fijo(5),
+    wind_direction_10m: fijo(90), weathercode: fijo(2), precipitation: fijo(0), precipitation_probability: fijo(0),
+  } };
+}
+
+function preparar(respuestas) {
+  const tarjetas = contenedor();
+  const ctx = cargarTablero(['core.js', 'history.js'], {
+    porId: { gwWindContainer: tarjetas, gwForecastRow: contenedor() },
+    extra: { lastRawData: null, fetch: async url => ({ ok: true, json: async () => (url.includes('/api/historial') ? respuestas.historial : pronostico()) }) },
+  });
+  ctx.document.createElement = () => ({ className: '', innerHTML: '' });
+  return { ctx, tarjetas };
+}
+
+test('con la estacion callada las tarjetas salen con la lectura estimada y el pronostico', async () => {
+  const { ctx, tarjetas } = preparar({ historial: [] });
+  vm.runInContext(`lastRawData = ${JSON.stringify(LECTURA)}`, ctx);
+  await ctx.fetchHistory();
+  assert.ok(tarjetas.hijos.length > 1);
+  assert.ok(tarjetas.hijos.some(h => h.innerHTML.includes('21°')));
+});
+
+test('si el pronostico llega despues del historial las tarjetas se completan', async () => {
+  const { ctx, tarjetas } = preparar({ historial: [{ ...LECTURA, timestamp: new Date().toISOString() }] });
+  await ctx.fetchHistory();
+  assert.ok(!tarjetas.hijos.some(h => h.innerHTML.includes('~17°')));
+  await ctx.fetchForecast();
+  assert.ok(tarjetas.hijos.some(h => h.innerHTML.includes('~17°')));
+});
+
+test('sin historial ni lectura no se pintan tarjetas vacias', async () => {
+  const { ctx, tarjetas } = preparar({ historial: [] });
+  await ctx.fetchHistory();
+  assert.equal(tarjetas.hijos.length, 0);
+});

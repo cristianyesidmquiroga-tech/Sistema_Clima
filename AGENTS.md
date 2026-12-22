@@ -40,10 +40,10 @@ Sistema Clima (nuestroclima.co) en Flask: recoge, guarda y publica el clima de l
 
 - `run.py`: arranque local. `app/__init__.py`: `create_app`, CORS, límite de peticiones, caché y modo mantenimiento.
 - `app/routes/api.py`: páginas públicas, API de lecturas, mapa, reporte, exportación, noticias y recepción de la estación. `app/routes/buscadores.py`: `robots.txt`, `sitemap.xml` y `llms.txt`.
-- `app/models/`: lecturas e historial, reporte de Vélez, resumen por estación y sellos.
+- `app/models/`: lecturas e historial, horas de cada estación (`horas_estacion.py`: mezcla lecturas propias y WU), reporte de Vélez, resumen por estación y sellos.
 - `app/security.py`: país de la IP, alertas por correo de IP bloqueadas y comparación de claves.
 - `app/cloudflare.py`, `app/cuota_wu.py`, `app/estaticos.py` y `app/reenvio.py`: IP real, cuota de WU, huella de los estáticos y reenvío de lecturas al piloto.
-- `app/templates/` y `app/static/`: páginas, admin, errores y mantenimiento; CSS y JS por módulo (`dashboard`, `reporte-velez`, `site`).
+- `app/templates/` y `app/static/`: páginas, admin, errores y mantenimiento; CSS y JS por módulo (`dashboard`, `reporte-velez`, `site`). Leaflet y Chart.js van en `app/static/lib/`, sin CDN.
 - `scripts/`: procesos de cada contenedor: `wu_poller.py`, `historial_estaciones_poller.py`, `lecturas_fews_poller.py`, `publicar_reporte_velez.py`, `capturas_mapas_poller.py`, `email_reporter.py`, `sellador_horas.py` y `latido.py` (healthcheck); más importadores de historial.
 - `docker/`: Dockerfile, compose con los diez servicios, Gunicorn y `.env.example`.
 - `requisitos/`: `requirements.txt` y `requirements-dev.txt`.

@@ -22,7 +22,7 @@ from datetime import datetime, timedelta
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import create_app
-from app.cuota_wu import tomar
+from app.cuota_wu import ConsultaNegada, LlaveLimitada, SinCuota, llave_limitada, sin_llave, tomar
 from app.models.models import HistorialEstacion, guardar_historial_estacion
 
 WU_API_KEY = os.environ.get("WU_API_KEY", "")
@@ -33,8 +33,12 @@ ESTACIONES_DEFAULT = ["IGUAVA3", "IBARBO1", "IBARBO2", "IVLEZ2", "IVLEZ7", "IPUE
 PAUSA_ENTRE_LLAMADAS = 1.2  # segundos, para no saturar la API de WU
 
 
+def hoy_colombia(ahora_utc=None):
+    return ((ahora_utc or datetime.utcnow()) - timedelta(hours=5)).date()
+
+
 def dia_ya_guardado(station_id, fecha):
-    inicio = datetime.combine(fecha, datetime.min.time())
+    inicio = datetime.combine(fecha, datetime.min.time()) + timedelta(hours=5)
     fin = inicio + timedelta(days=1)
     existe = HistorialEstacion.query.filter(
         HistorialEstacion.station_id == station_id,
@@ -45,10 +49,11 @@ def dia_ya_guardado(station_id, fecha):
 
 
 def traer_dia(station_id, fecha):
-    """Horas guardadas, o None si WU no alcanzo a responder (cuota, red o error)."""
+    """Horas guardadas, o None si WU no alcanzo a responder. Lanza ConsultaNegada
+    si no queda cuota o la llave esta limitada: insistir solo alarga el bloqueo."""
     fecha_str = fecha.strftime("%Y%m%d")
     if not tomar("historial"):
-        return None
+        raise SinCuota("sin cuota de WU en esta hora")
     try:
         r = requests.get(
             WU_HISTORY_URL,
@@ -57,9 +62,11 @@ def traer_dia(station_id, fecha):
             timeout=15,
         )
     except Exception as e:
-        print(f"[{station_id} {fecha_str}] Error de red: {e}")
+        print(f"[{station_id} {fecha_str}] Error de red: {sin_llave(e)}")
         return None
 
+    if llave_limitada(r):
+        raise LlaveLimitada(r.text[:150])
     if r.status_code == 204:
         return 0
     if r.status_code != 200:
@@ -85,7 +92,7 @@ def main():
         return
 
     estaciones = [e.strip() for e in args.estaciones.split(",") if e.strip()]
-    hoy = datetime.utcnow().date()
+    hoy = hoy_colombia()
 
     app = create_app()
     with app.app_context():
@@ -101,7 +108,11 @@ def main():
                     dias_saltados += 1
                     continue
 
-                filas = traer_dia(station_id, fecha)
+                try:
+                    filas = traer_dia(station_id, fecha)
+                except ConsultaNegada as e:
+                    print(f"[Backfill] Se detiene ({e}). Al correrlo de nuevo sigue donde quedo.")
+                    return
                 if filas:
                     dias_con_datos += 1
                     total_filas += filas

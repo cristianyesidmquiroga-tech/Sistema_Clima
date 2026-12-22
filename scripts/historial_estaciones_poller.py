@@ -16,16 +16,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from scripts.latido import dormir
 
 from app import create_app
+from app.cuota_wu import ConsultaNegada, sin_llave
 from app.models.models import db
-from scripts.backfill_historial_wu import traer_dia, ESTACIONES_DEFAULT
+from scripts.backfill_historial_wu import ESTACIONES_DEFAULT, hoy_colombia, traer_dia
 
-POLL_INTERVAL = int(os.environ.get("HISTORIAL_POLL_INTERVAL", "3600"))
+# Con menos de una hora, refrescar el dia de hoy se come la cuota y los huecos nunca se llenan.
+POLL_INTERVAL = max(3600, int(os.environ.get("HISTORIAL_POLL_INTERVAL", "3600")))
 VENTANA_DIAS = int(os.environ.get("HISTORIAL_VENTANA_DIAS", "8"))
 PAUSA = 2.5  # WU admite 30 consultas por minuto
-
-
-def hoy_colombia(ahora_utc=None):
-    return ((ahora_utc or datetime.utcnow()) - timedelta(hours=5)).date()
 
 
 def pendientes(hoy, ventana_dias, estaciones, cerrados):
@@ -38,20 +36,21 @@ def pendientes(hoy, ventana_dias, estaciones, cerrados):
     return pares
 
 
-def completar(hoy, cerrados, traer=traer_dia, esperar=time.sleep):
+def completar(hoy, cerrados, traer=traer_dia, esperar=time.sleep, cerrar_antes_de=None):
     for station_id, fecha in pendientes(hoy, VENTANA_DIAS, ESTACIONES_DEFAULT, cerrados):
+        filas = None
         try:
             filas = traer(station_id, fecha)
+        except ConsultaNegada as e:
+            print(f"[HistorialPoller] WU no admite mas consultas, sigo en la proxima vuelta: {e}")
+            return
         except Exception as e:
             db.session.rollback()
-            print(f"[HistorialPoller] Error {station_id} {fecha}: {e}")
-            continue
-        if filas is None:
-            continue
+            print(f"[HistorialPoller] Error {station_id} {fecha}: {sin_llave(e)}")
         if filas:
             print(f"[HistorialPoller] {station_id} {fecha}: {filas} horas")
         # Tener una hora guardada no basta: el dia solo se cierra si se trajo despues de terminar.
-        if fecha < hoy:
+        if filas is not None and fecha < (cerrar_antes_de or hoy):
             cerrados.add((station_id, fecha))
         esperar(PAUSA)
 
@@ -65,7 +64,9 @@ def run():
     while True:
         if os.environ.get("WU_API_KEY"):
             with app.app_context():
-                completar(hoy_colombia(), cerrados)
+                # WU puede tardar en completar la ultima hora: ayer se cierra una hora despues de medianoche.
+                hace_una_hora = datetime.utcnow() - timedelta(hours=1)
+                completar(hoy_colombia(), cerrados, cerrar_antes_de=hoy_colombia(hace_una_hora))
         dormir(POLL_INTERVAL)
 
 

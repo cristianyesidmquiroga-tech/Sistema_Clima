@@ -29,3 +29,17 @@ El repo es público: un runner propio dejaría que el PR de un fork ejecute cód
 
 ### Despliegue manual
 Coolify no despliega solo al fusionar en `main`; cada cambio fusionado se ve en producción después de un despliegue desde Coolify.
+
+## Aprendizajes
+
+### Lluvia acumulada
+Tanto la estación propia (`lluvia_dia`) como `precipTotal` de WU traen el total desde medianoche, no la lluvia de la hora: la lluvia por hora o por semana se saca restando, nunca sumando filas. En los primeros minutos del día WU repite el total de ayer, por eso se ignoran los primeros 10 minutos. WU lo documenta para el historial de 7 días, no para el endpoint por hora que usa el proyecto; se confirma con esta consulta, donde `bajan` debe dar casi cero:
+
+```sql
+SELECT count(*) FILTER (WHERE lluvia_mm < previa) AS bajan, count(*) FILTER (WHERE lluvia_mm > previa) AS suben
+FROM (SELECT lluvia_mm, lag(lluvia_mm) OVER (PARTITION BY station_id, date_trunc('day', timestamp - interval '5 hours') ORDER BY timestamp) AS previa
+      FROM historial_estaciones) t;
+```
+
+### Mapa de lluvias
+El mapa usa Leaflet guardado en el repo. ArcGIS se bajaba de su CDN y demoraba el mapa en el celular. Las seis estaciones gastan seis consultas de la cuota `mapa` cada 30 minutos: se piden todas o ninguna, y si WU falla se muestra el último mapa bueno de hasta una hora.

@@ -1,5 +1,6 @@
 import math
 import os
+import re
 from datetime import datetime, timezone
 
 import redis
@@ -21,7 +22,28 @@ def _cliente():
     return redis.Redis.from_url(url, socket_timeout=2)
 
 
-def tomar(consumidor, ahora=None, cliente=None):
+class ConsultaNegada(Exception):
+    """No se debe seguir preguntando a WU por ahora."""
+
+
+class SinCuota(ConsultaNegada):
+    pass
+
+
+class LlaveLimitada(ConsultaNegada):
+    pass
+
+
+def llave_limitada(respuesta):
+    return respuesta.status_code in (401, 429) and "throttl" in respuesta.text.lower()
+
+
+def sin_llave(error):
+    # El error de requests trae la URL completa, con la llave, y termina en los logs.
+    return re.sub(r"apiKey=[^&\s'\")]+", "apiKey=***", str(error))
+
+
+def tomar(consumidor, ahora=None, cliente=None, cantidad=1):
     ahora = ahora or datetime.now(timezone.utc)
     cliente = cliente if cliente is not None else _cliente()
     if cliente is None:
@@ -29,11 +51,11 @@ def tomar(consumidor, ahora=None, cliente=None):
     clave = f"wu:{consumidor}:{ahora:%Y-%m-%d}"
     segundos = ahora.hour * 3600 + ahora.minute * 60 + ahora.second
     try:
-        usadas = cliente.incr(clave)
-        if usadas == 1:
+        usadas = cliente.incr(clave, cantidad)
+        if usadas == cantidad:
             cliente.expire(clave, 2 * DIA)
         if usadas > disponibles(CUOTAS[consumidor], segundos):
-            cliente.decr(clave)
+            cliente.decr(clave, cantidad)
             return False
     except (redis.RedisError, OSError) as e:
         # Sin Redis se consulta igual: perder datos es peor que pasarse un poco.

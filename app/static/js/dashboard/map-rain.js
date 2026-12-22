@@ -22,7 +22,16 @@ function initRainMap() {
   const mapEl = document.getElementById('gwRainMap');
   if (!mapEl || rainMap) return;
 
-  rainMap = L.map(mapEl, { center: [5.96, -73.68], zoom: 11, maxZoom: 12 });
+  rainMap = L.map(mapEl, {
+    center: [5.96, -73.68], zoom: 11, minZoom: 7, maxZoom: 12, zoomControl: false,
+    // El mapa no atrapa el desplazamiento de la pagina: la rueda sirve despues de
+    // un clic y en el celular se mueve y se acerca con dos dedos.
+    scrollWheelZoom: false, dragging: !L.Browser.mobile,
+  });
+  rainMap.on('click', () => rainMap.scrollWheelZoom.enable());
+  rainMap.on('mouseout', () => rainMap.scrollWheelZoom.disable());
+  L.control.zoom({ zoomInTitle: 'Acercar', zoomOutTitle: 'Alejar' }).addTo(rainMap);
+  rainMap.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
   }).addTo(rainMap);
@@ -34,7 +43,8 @@ function initRainMap() {
     }).addTo(rainMap);
   }
   capaEstaciones = L.layerGroup().addTo(rainMap);
-  pintarEstaciones();
+  if (datosMapa) pintarEstaciones();
+  else fetchMapaLluvias();
   cargarLimitesMunicipios(mapEl.dataset.limites);
 
   capaSatelitePorDefectoSegunHora();
@@ -102,31 +112,61 @@ function globoEstacion(est) {
   return caja;
 }
 
+const marcas = new Map();
+
+function crearMarca(est) {
+  const marca = L.marker([est.lat, est.lon], { title: est.nombre });
+  const abrir = () => openStationModal(marca.estacion.id, marca.estacion.nombre);
+  return marca
+    .bindPopup(() => globoEstacion(marca.estacion))
+    .on('click', abrir)
+    .on('keypress', (e) => { if (e.originalEvent.key === 'Enter') abrir(); });
+}
+
 function pintarEstaciones() {
   if (!capaEstaciones || !datosMapa) return;
-  capaEstaciones.clearLayers();
   const calor = [];
   datosMapa.forEach((est) => {
     if (est.lat == null || est.lon == null) return;
-    const abrir = () => openStationModal(est.id, est.nombre);
-    L.marker([est.lat, est.lon], { icon: iconoEstacion(est.nivel, debeParpadear(est)), title: est.nombre })
-      .bindPopup(() => globoEstacion(est))
-      .on('click', abrir)
-      .on('keypress', (e) => { if (e.originalEvent.key === 'Enter') abrir(); })
-      .addTo(capaEstaciones);
+    const parpadea = debeParpadear(est);
+    // Se actualiza la misma marca: rehacerla cerraba el globo abierto y quitaba el foco.
+    const marca = marcas.get(est.id) || crearMarca(est);
+    marca.estacion = est;
+    const aspecto = `${est.nivel}/${parpadea}`;
+    if (marca.aspecto !== aspecto) marca.setIcon(iconoEstacion(est.nivel, parpadea));
+    marca.aspecto = aspecto;
+    marca.setLatLng([est.lat, est.lon]);
+    if (!marcas.has(est.id)) {
+      marcas.set(est.id, marca);
+      marca.addTo(capaEstaciones);
+    }
+    if (marca.isPopupOpen()) marca.getPopup().update();
     if (est.lluvia_rate > 0) calor.push([est.lat, est.lon, Math.min(est.lluvia_rate, HEATMAP_RATE_MAX)]);
   });
   if (capaCalor) capaCalor.setLatLngs(calor);
 }
 
-async function fetchMapaLluvias() {
+const REINTENTO_MAPA_MS = 45 * 1000;
+let pedidoMapa = null;
+let reintentoMapa = null;
+
+async function traerMapaLluvias() {
   try {
     datosMapa = await pedirJson('/api/mapa_lluvias');
     actualizarPromedioRegional(datosMapa);
     pintarEstaciones();
   } catch (e) {
     console.error('Error cargando mapa de lluvias', e);
+    // Sin ningun dato el mapa queda vacio: no se espera a la siguiente vuelta de 5 minutos.
+    if (!datosMapa && !reintentoMapa) {
+      reintentoMapa = setTimeout(() => { reintentoMapa = null; fetchMapaLluvias(); }, REINTENTO_MAPA_MS);
+    }
   }
+}
+
+function fetchMapaLluvias() {
+  if (!pedidoMapa) pedidoMapa = traerMapaLluvias().finally(() => { pedidoMapa = null; });
+  return pedidoMapa;
 }
 
 function promedio(valores) {
@@ -156,6 +196,7 @@ function actualizarPromedioRegional(data) {
 // ─── MODAL DE DETALLE POR ESTACION ────────────────────────────
 let stationCharts = {};
 let estacionAbierta = null;
+let focoPrevio = null;
 
 function avisoEstacion24h(texto, ocultarGraficas) {
   const aviso = document.getElementById('gwStEstado24');
@@ -176,6 +217,8 @@ async function openStationModal(stationId, nombre) {
   if (!modal || !titulo) return;
   titulo.textContent = `${nombre} — últimas 24h y semana`;
   modal.classList.add('show');
+  focoPrevio = document.activeElement;
+  document.getElementById('gwStationModalClose')?.focus();
   estacionAbierta = stationId;
   const vigente = () => estacionAbierta === stationId;
   destruirStationCharts();
@@ -197,6 +240,8 @@ function closeStationModal() {
   const modal = document.getElementById('gwStationModal');
   if (modal) modal.classList.remove('show');
   estacionAbierta = null;
+  focoPrevio?.focus?.({ preventScroll: true });
+  focoPrevio = null;
 }
 
 function renderStationCharts(data) {
@@ -273,4 +318,5 @@ document.addEventListener('DOMContentLoaded', () => {
   if (closeBtn) closeBtn.addEventListener('click', closeStationModal);
   const modal = document.getElementById('gwStationModal');
   if (modal) modal.addEventListener('click', (e) => { if (e.target === modal) closeStationModal(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && estacionAbierta) closeStationModal(); });
 });

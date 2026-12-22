@@ -26,7 +26,7 @@ def inicio_hoy_colombia_utc(ahora_utc=None):
 MINUTOS_CAMBIO_DE_DIA = 10
 
 
-def _lluvia_del_dia():
+def lluvia_del_dia():
     local = _hora_colombia(Lectura.timestamp)
     mismo_dia = func.date_trunc('day', local - timedelta(minutes=MINUTOS_CAMBIO_DE_DIA)) == func.date_trunc('day', local)
     return func.max(Lectura.lluvia_dia).filter(mismo_dia)
@@ -383,7 +383,7 @@ def obtener_stats_dia():
         func.min(Lectura.humedad_exterior).label('hum_min'),
         func.max(Lectura.velocidad_viento).label('viento_max'),
         func.max(Lectura.rafaga_viento).label('rafaga_max'),
-        _lluvia_del_dia().filter(Lectura.timestamp >= inicio_hoy_colombia_utc()).label('lluvia_total'),
+        lluvia_del_dia().filter(Lectura.timestamp >= inicio_hoy_colombia_utc()).label('lluvia_total'),
         func.max(Lectura.uv_index).label('uv_max')
     ).filter(Lectura.timestamp >= limite).first()
 
@@ -408,7 +408,7 @@ def obtener_stats_agrupadas():
         func.to_char(_hora_colombia(Lectura.timestamp), 'YYYY-MM').label('mes'),
         func.max(Lectura.temp_exterior).label('temp_max'),
         func.min(Lectura.temp_exterior).label('temp_min'),
-        func.max(Lectura.lluvia_dia).label('lluvia_max_diaria'),
+        lluvia_del_dia().label('lluvia_max_diaria'),
         func.sum(Lectura.lluvia_hora).label('estimacion_lluvia_total')
     ).group_by('mes').order_by(func.to_char(_hora_colombia(Lectura.timestamp), 'YYYY-MM').desc()).limit(12).all()
 
@@ -416,7 +416,7 @@ def obtener_stats_agrupadas():
         func.to_char(_hora_colombia(Lectura.timestamp), 'IYYY-IW').label('semana'),
         func.max(Lectura.temp_exterior).label('temp_max'),
         func.min(Lectura.temp_exterior).label('temp_min'),
-        func.max(Lectura.lluvia_dia).label('lluvia_max_diaria')
+        lluvia_del_dia().label('lluvia_max_diaria')
     ).group_by('semana').order_by(func.to_char(_hora_colombia(Lectura.timestamp), 'IYYY-IW').desc()).limit(12).all()
 
     return {
@@ -455,19 +455,26 @@ def obtener_velocidad_viento_promedio_reciente(minutos=15):
     return db.session.query(func.avg(Lectura.velocidad_viento)).filter(Lectura.timestamp >= limite).scalar()
 
 
-def obtener_lecturas_rango(dias=7):
-    limite = datetime.utcnow() - timedelta(days=dias)
-    lecturas = Lectura.query.filter(Lectura.timestamp >= limite).order_by(Lectura.timestamp.asc()).all()
-    return [l.to_dict() for l in lecturas]
+def lluvia_desde(limite):
+    """Lluvia caida desde `limite`. Al primer dia se le resta lo que ya llevaba,
+    para que dos periodos seguidos no cuenten la misma lluvia. None si no hay dato."""
+    dia = func.date_trunc('day', _hora_colombia(Lectura.timestamp)).label('dia')
+    filas = db.session.query(
+        dia,
+        lluvia_del_dia().label('total'),
+        lluvia_del_dia().filter(Lectura.timestamp < limite).label('antes'),
+    ).filter(Lectura.timestamp >= inicio_hoy_colombia_utc(limite)).group_by(dia).all()
+    dias = [max(f.total - (f.antes or 0), 0) for f in filas if f.total is not None]
+    return round(sum(dias), 1) if dias else None
 
 
 def obtener_datos_por_fecha(fecha_str):
     """Estadisticas del clima para un dia de Colombia (YYYY-MM-DD)."""
     try:
         inicio = datetime.strptime(fecha_str, "%Y-%m-%d") + timedelta(hours=5)
-    except ValueError:
+        fin = inicio + timedelta(days=1)
+    except (ValueError, OverflowError):
         return None
-    fin = inicio + timedelta(days=1)
 
     stats = db.session.query(
         func.count(Lectura.id).label('cantidad'),
@@ -479,7 +486,7 @@ def obtener_datos_por_fecha(fecha_str):
         func.min(Lectura.humedad_exterior).label('hum_min'),
         func.max(Lectura.velocidad_viento).label('viento_max'),
         func.max(Lectura.rafaga_viento).label('rafaga_max'),
-        _lluvia_del_dia().label('lluvia_total'),
+        lluvia_del_dia().label('lluvia_total'),
         func.max(Lectura.uv_index).label('uv_max'),
     ).filter(Lectura.timestamp >= inicio, Lectura.timestamp < fin).first()
 
@@ -506,8 +513,7 @@ def obtener_datos_por_fecha(fecha_str):
 def obtener_resumen_semana():
     """Extremos REALES (no promedio de promedios) de temperatura, humedad
     y viento de los ultimos 7 dias, consultando directo las lecturas
-    crudas. La lluvia se suma por dia (lluvia_dia es un acumulado diario,
-    no hay que promediarlo ni tomar el maximo global)."""
+    crudas."""
     limite = datetime.utcnow() - timedelta(days=7)
     try:
         extremos = db.session.query(
@@ -520,12 +526,6 @@ def obtener_resumen_semana():
             func.min(Lectura.velocidad_viento).label('viento_min'),
         ).filter(Lectura.timestamp >= limite).one()
 
-        lluvia_por_dia = db.session.query(
-            func.to_char(_hora_colombia(Lectura.timestamp), 'YYYY-MM-DD').label('fecha'),
-            _lluvia_del_dia().label('lluvia_dia_max')
-        ).filter(Lectura.timestamp >= limite).group_by('fecha').all()
-        lluvia_semana = sum((fila.lluvia_dia_max or 0) for fila in lluvia_por_dia)
-
         def r(v):
             return round(v, 1) if v is not None else None
 
@@ -537,7 +537,7 @@ def obtener_resumen_semana():
             'humedad_min': r(extremos.humedad_min),
             'viento_max': r(extremos.viento_max),
             'viento_min': r(extremos.viento_min),
-            'lluvia_semana': r(lluvia_semana),
+            'lluvia_semana': lluvia_desde(limite),
         }
     except Exception as e:
         print(f"Error resumen semana: {e}")
@@ -564,7 +564,7 @@ def obtener_analisis_historico(tipo="dias"):
             dia,
             func.sum(Lectura.temp_exterior).label('temp_suma'),
             func.count(Lectura.temp_exterior).label('temp_cuantas'),
-            _lluvia_del_dia().label('lluvia'),
+            lluvia_del_dia().label('lluvia'),
         )
         if dias:
             ultima = db.session.query(func.max(Lectura.timestamp)).scalar()

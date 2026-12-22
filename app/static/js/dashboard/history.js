@@ -152,7 +152,8 @@ function renderColumnCards(container, aligned, getValue, getLabel, getForecast) 
 }
 
 function renderMainChart() {
-  if (!historyData.length) return;
+  // Con la estacion callada hace horas el historial llega vacio, pero hay lectura estimada y pronostico.
+  if (!historyData.length && !lastRawData) return;
   const windContainer = document.getElementById('gwWindContainer');
 
   const raw = [...historyData].reverse();
@@ -290,6 +291,7 @@ async function fetchForecast() {
       forecastOMData = await pedirJson(OPEN_METEO_URL);
       forecastOMTs = Date.now();
     }
+    renderMainChart();
     renderForecastCards();
   } catch {
     els.forecastRow.innerHTML = '<p style="color:var(--text-secondary);font-size:13px;">Pronóstico no disponible</p>';

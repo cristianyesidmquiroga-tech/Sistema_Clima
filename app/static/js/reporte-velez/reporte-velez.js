@@ -83,12 +83,20 @@ function renderAnalisis(texto) {
   cont.innerHTML = texto.map(t => `<p>${esc(t)}</p>`).join('');
 }
 
+function quitarCargando() {
+  document.querySelectorAll('.grv-vacio').forEach((el) => {
+    if (el.textContent.startsWith('Cargando')) el.textContent = 'Sin datos por ahora.';
+  });
+}
+
 async function fetchReporteVelez() {
   try {
     const res = await fetch('/api/reporte_velez');
+    if (!res.ok) throw new Error(res.status);
     const data = await res.json();
     if (!data.disponible) {
       document.getElementById('grvFechaSemana').textContent = 'Aún no se ha publicado el primer reporte semanal.';
+      quitarCargando();
       return;
     }
     const fecha = new Date(data.fecha_publicacion);
@@ -102,6 +110,7 @@ async function fetchReporteVelez() {
     renderAnalisis(c.analisis);
   } catch (e) {
     document.getElementById('grvFechaSemana').textContent = 'No se pudo cargar el reporte, intenta de nuevo más tarde.';
+    quitarCargando();
   }
 }
 

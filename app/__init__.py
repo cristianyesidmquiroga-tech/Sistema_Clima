@@ -31,6 +31,8 @@ limiter = Limiter(
     key_func=get_remote_address,
     default_limits=[_limite_dinamico],
     on_breach=_en_ruptura_de_limite,
+    # Si Redis se cae se cuenta en memoria: sin esto toda la pagina y la ingesta daban 500.
+    in_memory_fallback_enabled=True,
 )
 
 cache = Cache()
@@ -151,8 +153,11 @@ def create_app():
             print(f"[DB] Aviso creando tablas (probable carrera entre workers): {e}")
             db.session.rollback()
         try:
-            # create_all no agrega indices a una tabla que ya existe.
-            db.session.execute(text('CREATE INDEX IF NOT EXISTS ix_lecturas_timestamp ON lecturas (timestamp)'))
+            # create_all no agrega indices a una tabla que ya existe. Se mira antes de
+            # crear porque CREATE INDEX frena las escrituras aunque el indice ya este.
+            if db.session.execute(text("SELECT to_regclass('ix_lecturas_timestamp')")).scalar() is None:
+                db.session.execute(text("SET LOCAL lock_timeout = '5s'"))
+                db.session.execute(text('CREATE INDEX IF NOT EXISTS ix_lecturas_timestamp ON lecturas (timestamp)'))
             db.session.commit()
         except Exception as e:
             print(f"[DB] Aviso creando el indice de lecturas: {e}")
