@@ -286,7 +286,7 @@ def api_stats_comparative():
         if lluvia_s1 > lluvia_s2:
             analisis_texto.append(f"En esta semana (Semana {stats['semanal'][0]['semana'].split('-')[1]}) ha llovido más que en la semana pasada.")
         elif lluvia_s1 < lluvia_s2:
-            analisis_texto.append(f"La semana pasada llovió más que esta semana.")
+            analisis_texto.append("La semana pasada llovió más que esta semana.")
 
     if len(stats["mensual"]) >= 2:
         temp_m1 = stats["mensual"][0]["temp_max"] or 0
@@ -295,7 +295,7 @@ def api_stats_comparative():
         if temp_m1 > temp_m2:
             analisis_texto.append(f"Este mes ha sido más caluroso que el mes anterior (Max {temp_m1}°C vs {temp_m2}°C).")
         elif temp_m1 < temp_m2:
-            analisis_texto.append(f"El mes anterior fue más caluroso que este mes.")
+            analisis_texto.append("El mes anterior fue más caluroso que este mes.")
 
     return jsonify({
         "datos": stats,

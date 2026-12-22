@@ -44,3 +44,12 @@ def test_anos_sin_tilde_responde_igual(client, sesion):
 def test_las_lecturas_tienen_indice_por_fecha(app, sesion):
     indices = inspect(db.engine).get_indexes('lecturas')
     assert ['timestamp'] in [i['column_names'] for i in indices]
+
+
+def test_el_acumulado_de_ayer_no_se_cuela_en_el_dia_nuevo(client, sesion):
+    lectura(datetime(2026, 11, 4, 4, 58), temp_exterior=17, lluvia_dia=20)
+    lectura(datetime(2026, 11, 4, 5, 1), temp_exterior=17, lluvia_dia=20)
+    lectura(datetime(2026, 11, 4, 5, 20), temp_exterior=17, lluvia_dia=0)
+    db.session.commit()
+    dias = {d['fecha']: d['lluvia'] for d in obtener_analisis_historico('dias')}
+    assert dias == {'2026-11-03': 20, '2026-11-04': 0}

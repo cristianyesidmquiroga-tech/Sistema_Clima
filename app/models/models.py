@@ -21,6 +21,17 @@ def inicio_hoy_colombia_utc(ahora_utc=None):
     return datetime.combine(local.date(), datetime.min.time()) + timedelta(hours=5)
 
 
+# Recien pasada la medianoche WU aun entrega el acumulado de ayer. Como es un
+# acumulado, saltarse esos minutos no pierde lluvia: queda en las lecturas siguientes.
+MINUTOS_CAMBIO_DE_DIA = 10
+
+
+def _lluvia_del_dia():
+    local = _hora_colombia(Lectura.timestamp)
+    mismo_dia = func.date_trunc('day', local - timedelta(minutes=MINUTOS_CAMBIO_DE_DIA)) == func.date_trunc('day', local)
+    return func.max(Lectura.lluvia_dia).filter(mismo_dia)
+
+
 # ─── MODELOS (tablas) ──────────────────────────────────────────
 class Lectura(db.Model):
     __tablename__ = 'lecturas'
@@ -149,7 +160,7 @@ class Noticia(db.Model):
     """
     Noticias para la provincia. La landing publica solo muestra las de
     hoy (ver obtener_noticias_hoy), pero ninguna se borra nunca: quedan
-    todas guardadas como archivo historico (ver obtener_noticias_historial).
+    todas guardadas como archivo historico.
     """
     __tablename__ = 'noticias'
     id = db.Column(db.Integer, primary_key=True)
@@ -372,7 +383,7 @@ def obtener_stats_dia():
         func.min(Lectura.humedad_exterior).label('hum_min'),
         func.max(Lectura.velocidad_viento).label('viento_max'),
         func.max(Lectura.rafaga_viento).label('rafaga_max'),
-        func.max(Lectura.lluvia_dia).filter(Lectura.timestamp >= inicio_hoy_colombia_utc()).label('lluvia_total'),
+        _lluvia_del_dia().filter(Lectura.timestamp >= inicio_hoy_colombia_utc()).label('lluvia_total'),
         func.max(Lectura.uv_index).label('uv_max')
     ).filter(Lectura.timestamp >= limite).first()
 
@@ -468,7 +479,7 @@ def obtener_datos_por_fecha(fecha_str):
         func.min(Lectura.humedad_exterior).label('hum_min'),
         func.max(Lectura.velocidad_viento).label('viento_max'),
         func.max(Lectura.rafaga_viento).label('rafaga_max'),
-        func.max(Lectura.lluvia_dia).label('lluvia_total'),
+        _lluvia_del_dia().label('lluvia_total'),
         func.max(Lectura.uv_index).label('uv_max'),
     ).filter(Lectura.timestamp >= inicio, Lectura.timestamp < fin).first()
 
@@ -511,7 +522,7 @@ def obtener_resumen_semana():
 
         lluvia_por_dia = db.session.query(
             func.to_char(_hora_colombia(Lectura.timestamp), 'YYYY-MM-DD').label('fecha'),
-            func.max(Lectura.lluvia_dia).label('lluvia_dia_max')
+            _lluvia_del_dia().label('lluvia_dia_max')
         ).filter(Lectura.timestamp >= limite).group_by('fecha').all()
         lluvia_semana = sum((fila.lluvia_dia_max or 0) for fila in lluvia_por_dia)
 
@@ -553,7 +564,7 @@ def obtener_analisis_historico(tipo="dias"):
             dia,
             func.sum(Lectura.temp_exterior).label('temp_suma'),
             func.count(Lectura.temp_exterior).label('temp_cuantas'),
-            func.max(Lectura.lluvia_dia).label('lluvia'),
+            _lluvia_del_dia().label('lluvia'),
         )
         if dias:
             ultima = db.session.query(func.max(Lectura.timestamp)).scalar()
@@ -630,20 +641,9 @@ def crear_noticia(tipo, titulo, texto, imagen_url=None):
 def obtener_noticias_hoy():
     """Noticias publicadas hoy (hora de Colombia), para la landing publica. No se
     borra nada: las noticias de dias anteriores quedan disponibles para
-    siempre en la base de datos como archivo historico (ver
-    obtener_noticias_historial)."""
+    siempre en la base de datos como archivo historico."""
     inicio_hoy = inicio_hoy_colombia_utc()
     filas = Noticia.query.filter(
         Noticia.fecha_publicacion >= inicio_hoy
-    ).order_by(Noticia.fecha_publicacion.desc()).all()
-    return [f.to_dict() for f in filas]
-
-
-def obtener_noticias_historial(dias=90):
-    """Archivo historico de noticias (uso interno/administrativo), no
-    expuesto en la landing publica que solo muestra las de hoy."""
-    limite = datetime.utcnow() - timedelta(days=dias)
-    filas = Noticia.query.filter(
-        Noticia.fecha_publicacion >= limite
     ).order_by(Noticia.fecha_publicacion.desc()).all()
     return [f.to_dict() for f in filas]

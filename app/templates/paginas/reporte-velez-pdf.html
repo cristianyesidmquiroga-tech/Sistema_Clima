@@ -32,7 +32,7 @@
   {% if ep %}
     <p>
       Temp. máx {{ ep.temp_max or '--' }}&deg;C · Temp. mín {{ ep.temp_min or '--' }}&deg;C ·
-      Lluvia acumulada {{ ep.lluvia_mm or '--' }} mm · Viento máx {{ ep.viento_max or '--' }} km/h
+      Lluvia acumulada {{ '--' if ep.lluvia_mm is none else ep.lluvia_mm }} mm · Viento máx {{ '--' if ep.viento_max is none else ep.viento_max }} km/h
     </p>
   {% else %}
     <p>Sin datos disponibles esta semana.</p>

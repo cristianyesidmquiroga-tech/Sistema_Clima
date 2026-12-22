@@ -16,7 +16,7 @@ def test_con_estacion_callada_el_modelo_no_marca_lluvia(app, monkeypatch):
     assert datos["lluvia_hora"] is None
 
 
-def test_el_estimado_no_pide_precipitacion_al_modelo(monkeypatch):
+def test_el_estimado_no_pide_precipitacion_al_modelo(client, monkeypatch):
     pedidos = []
 
     class Respuesta:
