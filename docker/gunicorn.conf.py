@@ -1,5 +1,7 @@
 bind = "0.0.0.0:8080"
 workers = 2
+# Con hilos, una consulta lenta a un servicio externo no deja la pagina esperando.
+threads = 4
 timeout = 60
 preload_app = True
 

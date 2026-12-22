@@ -1,3 +1,7 @@
+import threading
+
+import pytest
+
 import app.routes.api as api_mod
 
 
@@ -34,3 +38,41 @@ def test_las_coordenadas_salen_aproximadas(client, monkeypatch):
     monkeypatch.setattr(api_mod, '_consultar_estacion_wu', lambda i: {'lat': 5.935903, 'lon': -73.730659, 'metric': {}})
     for d in client.get('/api/mapa_lluvias').get_json():
         assert round(d['lat'], 2) == d['lat'] and round(d['lon'], 2) == d['lon']
+
+
+def test_las_estaciones_se_consultan_a_la_vez(client, monkeypatch):
+    todas = threading.Barrier(len(api_mod.ESTACIONES_MAPA_LLUVIAS), timeout=5)
+
+    def esperar(station_id):
+        todas.wait()
+        return _obs_falsa('IGUAVA3')
+
+    monkeypatch.setattr(api_mod, 'WU_API_KEY', 'clave-de-pruebas')
+    monkeypatch.setattr(api_mod, '_consultar_estacion_wu', esperar)
+    assert all(d['nivel'] == 'sin_lluvia' for d in client.get('/api/mapa_lluvias').get_json())
+
+
+def test_una_estacion_con_error_no_tumba_a_las_demas(client, monkeypatch):
+    def consultar(station_id):
+        if station_id == 'IBARBO1':
+            raise RuntimeError('WU caido')
+        return _obs_falsa('IGUAVA3')
+
+    monkeypatch.setattr(api_mod, 'WU_API_KEY', 'clave-de-pruebas')
+    monkeypatch.setattr(api_mod, '_consultar_estacion_wu', consultar)
+    niveles = {d['id']: d['nivel'] for d in client.get('/api/mapa_lluvias').get_json()}
+    assert niveles.pop('IBARBO1') == 'sin_dato'
+    assert set(niveles.values()) == {'sin_lluvia'}
+
+
+@pytest.mark.parametrize('obs, esperado', [
+    (_obs_falsa('IGUAVA3'), api_mod.CACHE_MAPA_LLUVIAS_TTL),
+    (None, api_mod.CACHE_MAPA_VACIO_TTL),
+])
+def test_el_mapa_vacio_se_reintenta_pronto(client, monkeypatch, obs, esperado):
+    guardados = []
+    monkeypatch.setattr(api_mod, 'WU_API_KEY', 'clave-de-pruebas')
+    monkeypatch.setattr(api_mod, '_consultar_estacion_wu', lambda i: obs)
+    monkeypatch.setattr(api_mod.cache, 'set', lambda clave, valor, timeout: guardados.append(timeout))
+    client.get('/api/mapa_lluvias')
+    assert guardados == [esperado]

@@ -3,11 +3,13 @@ from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from flask_caching import Cache
+from sqlalchemy import text
 from werkzeug.middleware.proxy_fix import ProxyFix
 from app.models.models import db
 from app.security import limite_dinamico_por_pais, alertar_limite_excedido
 from app.estaticos import url_estatico, cache_de_estaticos
 from app.cloudflare import IPDesdeCloudflare
+import mimetypes
 import os
 import re
 from urllib.parse import urlsplit
@@ -32,6 +34,9 @@ limiter = Limiter(
 )
 
 cache = Cache()
+
+# La imagen slim no conoce la extension y sin el tipo Cloudflare no lo comprime.
+mimetypes.add_type('application/geo+json', '.geojson')
 
 
 def create_app():
@@ -144,6 +149,13 @@ def create_app():
             # una tabla nueva por primera vez. No es motivo para tumbar
             # la app: la tabla igual queda creada por el otro proceso.
             print(f"[DB] Aviso creando tablas (probable carrera entre workers): {e}")
+            db.session.rollback()
+        try:
+            # create_all no agrega indices a una tabla que ya existe.
+            db.session.execute(text('CREATE INDEX IF NOT EXISTS ix_lecturas_timestamp ON lecturas (timestamp)'))
+            db.session.commit()
+        except Exception as e:
+            print(f"[DB] Aviso creando el indice de lecturas: {e}")
             db.session.rollback()
 
     @app.context_processor

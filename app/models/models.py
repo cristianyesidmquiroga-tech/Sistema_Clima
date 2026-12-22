@@ -25,7 +25,7 @@ def inicio_hoy_colombia_utc(ahora_utc=None):
 class Lectura(db.Model):
     __tablename__ = 'lecturas'
     id = db.Column(db.Integer, primary_key=True)
-    timestamp = db.Column(db.DateTime, default=datetime.utcnow)
+    timestamp = db.Column(db.DateTime, default=datetime.utcnow, index=True)
     temp_exterior = db.Column(db.Float)
     temp_interior = db.Column(db.Float)
     humedad_exterior = db.Column(db.Float)
@@ -451,9 +451,9 @@ def obtener_lecturas_rango(dias=7):
 
 
 def obtener_datos_por_fecha(fecha_str):
-    """Estadisticas del clima para un dia especifico (YYYY-MM-DD)."""
+    """Estadisticas del clima para un dia de Colombia (YYYY-MM-DD)."""
     try:
-        inicio = datetime.strptime(fecha_str, "%Y-%m-%d")
+        inicio = datetime.strptime(fecha_str, "%Y-%m-%d") + timedelta(hours=5)
     except ValueError:
         return None
     fin = inicio + timedelta(days=1)
@@ -468,7 +468,7 @@ def obtener_datos_por_fecha(fecha_str):
         func.min(Lectura.humedad_exterior).label('hum_min'),
         func.max(Lectura.velocidad_viento).label('viento_max'),
         func.max(Lectura.rafaga_viento).label('rafaga_max'),
-        func.max(Lectura.lluvia_dia).filter(Lectura.timestamp >= inicio_hoy_colombia_utc()).label('lluvia_total'),
+        func.max(Lectura.lluvia_dia).label('lluvia_total'),
         func.max(Lectura.uv_index).label('uv_max'),
     ).filter(Lectura.timestamp >= inicio, Lectura.timestamp < fin).first()
 
@@ -533,37 +533,49 @@ def obtener_resumen_semana():
         return {}
 
 
-def obtener_analisis_historico(tipo="dias"):
-    try:
-        if tipo == "dias":
-            query = db.session.query(
-                func.to_char(_hora_colombia(Lectura.timestamp), 'YYYY-MM-DD').label('fecha'),
-                func.avg(Lectura.temp_exterior).label('temp_avg'),
-                func.max(Lectura.lluvia_dia).label('lluvia_max')
-            ).group_by('fecha').order_by(func.to_char(_hora_colombia(Lectura.timestamp), 'YYYY-MM-DD').desc()).limit(30).all()
-        elif tipo == "semanas":
-            query = db.session.query(
-                func.to_char(_hora_colombia(Lectura.timestamp), 'IYYY-IW').label('fecha'),
-                func.avg(Lectura.temp_exterior).label('temp_avg'),
-                func.max(Lectura.lluvia_dia).label('lluvia_max')
-            ).group_by('fecha').order_by(func.to_char(_hora_colombia(Lectura.timestamp), 'IYYY-IW').desc()).limit(12).all()
-        elif tipo == "meses":
-            query = db.session.query(
-                func.to_char(_hora_colombia(Lectura.timestamp), 'YYYY-MM').label('fecha'),
-                func.avg(Lectura.temp_exterior).label('temp_avg'),
-                func.max(Lectura.lluvia_dia).label('lluvia_max')
-            ).group_by('fecha').order_by(func.to_char(_hora_colombia(Lectura.timestamp), 'YYYY-MM').desc()).limit(12).all()
-        elif tipo == "años":
-            query = db.session.query(
-                func.to_char(_hora_colombia(Lectura.timestamp), 'YYYY').label('fecha'),
-                func.avg(Lectura.temp_exterior).label('temp_avg'),
-                func.max(Lectura.lluvia_dia).label('lluvia_max')
-            ).group_by('fecha').order_by(func.to_char(_hora_colombia(Lectura.timestamp), 'YYYY').desc()).limit(5).all()
-        else:
-            return []
+# tipo: formato del periodo, cuantos periodos se muestran y cuantos dias hay que leer.
+PERIODOS_ANALISIS = {
+    'dias': ('YYYY-MM-DD', 30, 31),
+    'semanas': ('IYYY-IW', 12, 91),
+    'meses': ('YYYY-MM', 12, 372),
+    'años': ('YYYY', 5, None),
+}
 
-        return [{"fecha": q.fecha, "temp_avg": round(q.temp_avg, 1) if q.temp_avg else 0, "lluvia": q.lluvia_max or 0} for q in query]
+
+def obtener_analisis_historico(tipo="dias"):
+    if tipo not in PERIODOS_ANALISIS:
+        return []
+    formato, cuantos, dias = PERIODOS_ANALISIS[tipo]
+    try:
+        # Primero por dia: lluvia_dia es un acumulado diario, asi que un mes es la suma de sus dias.
+        dia = func.date_trunc('day', _hora_colombia(Lectura.timestamp)).label('dia')
+        por_dia = db.session.query(
+            dia,
+            func.sum(Lectura.temp_exterior).label('temp_suma'),
+            func.count(Lectura.temp_exterior).label('temp_cuantas'),
+            func.max(Lectura.lluvia_dia).label('lluvia'),
+        )
+        if dias:
+            ultima = db.session.query(func.max(Lectura.timestamp)).scalar()
+            if ultima is None:
+                return []
+            por_dia = por_dia.filter(Lectura.timestamp >= ultima - timedelta(days=dias))
+        por_dia = por_dia.group_by(dia).subquery()
+
+        fecha = func.to_char(por_dia.c.dia, formato).label('fecha')
+        filas = db.session.query(
+            fecha,
+            (func.sum(por_dia.c.temp_suma) / func.nullif(func.sum(por_dia.c.temp_cuantas), 0)).label('temp_avg'),
+            func.sum(por_dia.c.lluvia).label('lluvia'),
+        ).group_by(fecha).order_by(fecha.desc()).limit(cuantos).all()
+
+        return [{
+            "fecha": f.fecha,
+            "temp_avg": round(float(f.temp_avg), 1) if f.temp_avg is not None else None,
+            "lluvia": round(f.lluvia or 0, 1),
+        } for f in filas]
     except Exception as e:
+        db.session.rollback()
         print(f"Error historico: {e}")
         return []
 
